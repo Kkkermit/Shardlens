@@ -6,6 +6,7 @@ import { appInfo } from '../src/runtime.js';
 import {
   contractViolations,
   fakeCollector,
+  flushed,
   makeDiscordClient,
   rawButton,
   rawSlashCommand,
@@ -85,8 +86,7 @@ describe('older discord.js 14 releases', () => {
     lens.on('error', (name) => errors.push(name));
     client.emit(Events.InteractionCreate, button);
     await button.deferUpdate();
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(errors).toEqual([]);
     expect(collector.events('interaction')).toMatchObject([{ kind: 'button', outcome: 'ok' }]);
   });
