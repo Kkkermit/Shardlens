@@ -1,11 +1,15 @@
 // The databases the bots use, in throwaway Docker containers, published on 127.0.0.1 only. PostgreSQL and MySQL each
 // hold a database named `shardlens`.
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PASSWORD = 'sim';
-/** Shaped like an Atlas password, so the leak check finds a connection string that was logged. */
-export const MONGO_PASSWORD = 'Mn9vQe2LsimPw7x';
+/**
+ * New for every run and shaped like an Atlas password, so the leak check finds a connection string that was logged.
+ * Made at run time, so no password sits in the repository for a secret scanner to report.
+ */
+export const MONGO_PASSWORD = `Sim${randomBytes(18).toString('base64url')}`;
 // Container names start with this, so two runs on one machine (with their own SIM_PORTS) don't remove each other's.
 const PREFIX = process.env.SIM_CONTAINERS ?? 'shardlens-sim';
 

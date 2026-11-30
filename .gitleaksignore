@@ -1,8 +1,12 @@
 # Findings gitleaks should skip: test fixtures that look like secrets but are made up. One fingerprint per line
-# (commit:file:rule:line), as `gitleaks detect` prints it. Both fixtures have since been rewritten so they no longer
-# match; these entries cover the commits they were first added in.
+# (commit:file:rule:line), as `gitleaks detect` prints it. Every fixture here has since been rewritten so it no longer
+# matches; these entries cover the commits it was first added in.
 
 # A fake interaction token (base64 of "interaction:1234567890123456789:secret") in a test that checks tokens are redacted.
 344abb268688e9292e6ed17f00b95b7ebe8ab539:packages/core/test/client.test.ts:generic-api-key:973
 # An invented 18-digit user ID passed next to the word "discord" in a session test.
 029f1ffd7f31ed0db2ec32185309f9f82cbf6773:apps/collector/test/admin.int.test.ts:discord-client-id:291
+# The password of the simulated installs' throwaway MongoDB container (127.0.0.1 only, removed after each run), on the
+# MongoDB branch and in its squash merge. The sim now makes a new one for every run.
+e066c2a39b7f184ccbd956d3d272d014a2c589c4:tests/sim/databases.mjs:generic-api-key:8
+79196768a23558478f3051eb24b71707fd3c649e:tests/sim/databases.mjs:generic-api-key:8
