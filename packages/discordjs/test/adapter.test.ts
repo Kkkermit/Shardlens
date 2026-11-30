@@ -19,6 +19,7 @@ import {
   contractViolations,
   currentMonth,
   fakeCollector,
+  flushed,
   GUILD_ID,
   makeDiscordClient,
   rawButton,
@@ -134,8 +135,7 @@ describe('options', () => {
     const interaction = slash(client);
     client.emit(Events.InteractionCreate, interaction);
     await interaction.reply({ content: 'hi' });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')).toHaveLength(0);
   });
 
@@ -195,8 +195,7 @@ describe('interactions', () => {
     const interaction = slash(client);
     client.emit(Events.InteractionCreate, interaction);
     await interaction.reply({ content: 'Ticket opened' });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
 
     const [event] = collector.events('interaction');
     expect(event).toMatchObject({
@@ -248,8 +247,7 @@ describe('interactions', () => {
     });
     client.emit(Events.InteractionCreate, interaction);
     await interaction.reply({ content: 'Done' });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     const [event] = collector.events('interaction');
     // Cut before the emoji rather than through it: half a character is text PostgreSQL refuses.
     expect(event?.optionValues).toEqual({ reason: 'spam', emoji: 'x'.repeat(99) });
@@ -270,8 +268,7 @@ describe('interactions', () => {
     const interaction = slash(client);
     client.emit(Events.InteractionCreate, interaction);
     await interaction.deferReply({ flags: 64 });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')[0]).toMatchObject({ outcome: 'ok', deferred: true, ephemeral: true });
   });
 
@@ -285,8 +282,7 @@ describe('interactions', () => {
     const error = await interaction.reply({ content: 'too late' }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(DiscordAPIError);
     expect((error as DiscordAPIError).code).toBe(10062);
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')[0]).toMatchObject({ outcome: 'timeout', errorCode: 10062 });
   });
 
@@ -299,8 +295,7 @@ describe('interactions', () => {
     client.emit(Events.InteractionCreate, interaction);
     const error = await interaction.reply({ content: 'twice' }).catch((e: unknown) => e);
     expect((error as DiscordAPIError).code).toBe(40060);
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')[0]).toMatchObject({ outcome: 'error', errorCode: 40060 });
   });
 
@@ -313,8 +308,7 @@ describe('interactions', () => {
     const button = Reflect.construct(ButtonInteraction, [client, rawButton(command.id)]) as ButtonInteraction;
     client.emit(Events.InteractionCreate, button);
     await button.deferUpdate();
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     const click = collector.events('interaction').find((e) => e.kind === 'button');
     expect(click).toMatchObject({ customId: 'ticket:close:*', sourceCommand: 'ticket', componentType: 2 });
   });
@@ -329,8 +323,7 @@ describe('interactions', () => {
     });
     client.emit(Events.InteractionCreate, interaction);
     await expect(handler(interaction)).rejects.toThrow('boom');
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     const [event] = collector.events('interaction');
     expect(event).toMatchObject({ outcome: 'error', errorClass: 'RangeError' });
     expect(event?.handlerMs).toEqual(expect.any(Number));
@@ -354,8 +347,7 @@ describe('interactions', () => {
     await failed.reply({ content: 'working' });
     lens.handlerFinished(failed, { error: new RangeError('secret detail') });
     lens.handlerFinished({ commandName: 'not an interaction' } as never, { durationMs: 5 });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
 
     // By outcome, not by position: each event waits for its user hash, and hashes can finish in either order.
     const events = collector.events('interaction');
@@ -379,8 +371,7 @@ describe('interactions', () => {
       await i.reply({ content: 'too late' });
     });
     await expect(handler(interaction)).rejects.toBeInstanceOf(DiscordAPIError);
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')[0]).toMatchObject({
       outcome: 'timeout',
       errorCode: 10062,
@@ -398,8 +389,7 @@ describe('interactions', () => {
       title: 'Feedback',
       components: [{ type: 1, components: [{ type: 4, custom_id: 'text', label: 'Text', style: 2 }] }],
     });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')[0]).toMatchObject({
       kind: 'chat_input',
       responseType: 9,
@@ -415,8 +405,7 @@ describe('interactions', () => {
     client.emit(Events.InteractionCreate, interaction);
     lens.optOut(USER_ID);
     await interaction.reply({ content: 'done' });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')).toEqual([]);
   });
 
@@ -428,8 +417,7 @@ describe('interactions', () => {
       await i.reply({ content: 'hi' });
     })(interaction);
     client.emit(Events.InteractionCreate, interaction); // late: must not create a second row
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')).toHaveLength(1);
     expect(collector.events('interaction')[0]).toMatchObject({ outcome: 'ok' });
   });
@@ -473,8 +461,7 @@ describe('interactions', () => {
       });
     await expect(run(new UserError('bad prefix'))(expected)).rejects.toThrow('bad prefix');
     await expect(run(new TypeError('a bug'))(real)).rejects.toThrow('a bug');
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     const rows = collector.events('interaction');
     expect(rows).toHaveLength(2);
     expect(rows.filter((r) => r.outcome === 'ok')).toHaveLength(1);
@@ -499,8 +486,7 @@ describe('interactions', () => {
         throw new RangeError('real');
       })(interaction),
     ).rejects.toThrow('real');
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')).toMatchObject([{ outcome: 'error', errorClass: 'RangeError' }]);
     expect(failures).toContain('isExpectedError');
   });
@@ -517,8 +503,7 @@ describe('interactions', () => {
       await command(i);
       await new Promise((r) => setTimeout(r, 30));
     })(interaction);
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     const rows = collector.events('interaction');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ outcome: 'ok' });
@@ -563,8 +548,7 @@ describe('interactions', () => {
     const interaction = slash(client);
     client.emit(Events.InteractionCreate, interaction);
     await interaction.reply({ content: 'hi' });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')).toHaveLength(0);
   });
 
@@ -574,8 +558,7 @@ describe('interactions', () => {
     const i1 = slash(audit.client);
     audit.client.emit(Events.InteractionCreate, i1);
     await i1.reply({ content: 'hi' });
-    await settle();
-    await audit.lens.flush();
+    await flushed(audit.lens);
     // An identified user is an ID, a username and an avatar: the display name the test user has is not sent.
     expect(audit.collector.events('interaction')[0]?.actor).toEqual({
       userId: USER_ID,
@@ -588,8 +571,7 @@ describe('interactions', () => {
     const i3 = slash(idsOnly.client);
     idsOnly.client.emit(Events.InteractionCreate, i3);
     await i3.reply({ content: 'hi' });
-    await settle();
-    await idsOnly.lens.flush();
+    await flushed(idsOnly.lens);
     expect(idsOnly.collector.events('interaction')[0]?.actor).toEqual({ userId: USER_ID });
 
     const halfway = setup(undefined, { mode: 'audit' }, 'privacy');
@@ -597,8 +579,7 @@ describe('interactions', () => {
     const i2 = slash(halfway.client);
     halfway.client.emit(Events.InteractionCreate, i2);
     await i2.reply({ content: 'hi' });
-    await settle();
-    await halfway.lens.flush();
+    await flushed(halfway.lens);
     expect(halfway.collector.events('interaction')[0]).not.toHaveProperty('actor');
     expect(halfway.collector.raw()).not.toContain(USER_ID);
   });
@@ -764,8 +745,7 @@ describe('REST', () => {
     const interaction = slash(client);
     client.emit(Events.InteractionCreate, interaction);
     await interaction.reply({ content: 'twice' }).catch(() => undefined);
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(bodies).toHaveLength(2);
     expect(bodies.every((body) => body.includes('"'))).toBe(true);
     expect(collector.events('interaction')[0]).toMatchObject({ outcome: 'error', errorCode: 40060 });
@@ -899,8 +879,7 @@ describe('custom events', () => {
     lens.track('ticket_opened', { category: 'billing' }, { userId: USER_ID, guildId: GUILD_ID });
     lens.track('Bad Name', {});
     lens.track('too_big', { blob: 'x'.repeat(300) });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     const events = collector.events('custom');
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ name: 'ticket_opened', props: { category: 'billing' }, guild: GUILD_ID });

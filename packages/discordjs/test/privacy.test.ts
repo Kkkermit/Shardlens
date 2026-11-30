@@ -13,6 +13,7 @@ import { createPrivacyCommand, createShardlens, type Shardlens, type ShardlensOp
 import {
   contractViolations,
   fakeCollector,
+  flushed,
   makeDiscordClient,
   rawButton,
   rawGuild,
@@ -119,8 +120,7 @@ describe('opt-outs and premium events', () => {
     client.emit(Events.EntitlementCreate, entitlement(other, '667788990011223345'));
     client.emit(Events.SubscriptionCreate, subscription(USER_ID, '778899001122334455'));
     client.emit(Events.SubscriptionCreate, subscription(other, '778899001122334456'));
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('entitlement')).toHaveLength(1);
     expect(collector.events('subscription')).toHaveLength(1);
     expect(lens.stats().internalErrors).toEqual({});
@@ -136,8 +136,7 @@ describe('opt-outs with interactions turned off', () => {
     lens.track('ticket_opened', {}, { userId: '445566778899001100' });
     lens.optIn(USER_ID);
     expect(lens.isOptedOut(USER_ID)).toBe(false);
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('custom')).toHaveLength(1);
   });
 });
@@ -178,8 +177,7 @@ describe('/privacy command', () => {
     expect(collector.erasures).toHaveLength(1);
 
     // The erase command itself must not be recorded after the erasure it asked for.
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('interaction')).toEqual([]);
   });
 

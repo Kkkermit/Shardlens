@@ -1,5 +1,6 @@
 import { parseBatch } from '@shardlens/schema';
 import { Client, GatewayIntentBits } from 'discord.js';
+import type { Shardlens } from '../src/index.js';
 
 /** Every schema violation seen by any fake collector: the contract test asserts this stays empty. */
 export const contractViolations: unknown[] = [];
@@ -26,6 +27,16 @@ export function currentMonth(): string {
 
 export async function settle(rounds = 8): Promise<void> {
   for (let i = 0; i < rounds; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+/**
+ * Sends what the SDK has queued once it has loaded its settings and hashed every user ID it was given. Timer ticks
+ * (`settle`) aren't enough before a flush of events with users: hashing runs on the thread pool, and on a busy CI
+ * runner it can finish after the flush has gone.
+ */
+export async function flushed(lens: Shardlens): Promise<void> {
+  await lens.client.idle();
+  await lens.flush();
 }
 
 interface SentBatch {

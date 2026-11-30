@@ -5,6 +5,7 @@ import {
   CHANNEL_ID,
   contractViolations,
   fakeCollector,
+  flushed,
   GUILD_ID,
   makeDiscordClient,
   rawGuild,
@@ -100,8 +101,7 @@ describe('values the wire format would refuse', () => {
     client.emit(Events.InteractionCreate, interaction);
     lens.handlerFinished(interaction, { durationMs: 1e300 });
     await interaction.reply({ content: 'done' });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     // By command, not by position: each event waits for its user hash, and two hashes can finish in either order.
     const handlerMs = Object.fromEntries(collector.events('message_command').map((e) => [e.command, e.handlerMs]));
     expect(handlerMs).toEqual({ slow: 2 ** 31 - 1, fast: 0 });
@@ -125,8 +125,7 @@ describe('values the wire format would refuse', () => {
     ]) as ChatInputCommandInteraction;
     client.emit(Events.InteractionCreate, interaction);
     await interaction.reply({ content: 'x' }).catch(() => undefined);
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     const [event] = collector.events('interaction');
     expect(event).toMatchObject({ outcome: 'error' });
     expect(event).not.toHaveProperty('errorCode');

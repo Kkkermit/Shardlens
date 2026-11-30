@@ -8,6 +8,7 @@ import {
   contractViolations,
   currentMonth,
   fakeCollector,
+  flushed,
   GUILD_ID,
   makeDiscordClient,
   rawGuild,
@@ -92,8 +93,7 @@ describe('message (prefix) commands', () => {
     await settle();
     const { message: m, reads } = message(client);
     lens.trackMessageCommand(m, { command: 'ban', options: ['user', 'reason'], durationMs: 41.6 });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
 
     const [event] = collector.events('message_command');
     expect(event).toMatchObject({
@@ -122,8 +122,7 @@ describe('message (prefix) commands', () => {
       throw new UserError('prefixes are 1 to 3 characters');
     });
     await expect(run(message(client, USER_ID).message)).rejects.toThrow('prefixes are');
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('message_command')).toMatchObject([{ command: 'prefix', outcome: 'ok' }]);
     expect(collector.events('message_command')[0]?.errorClass).toBeUndefined();
   });
@@ -138,8 +137,7 @@ describe('message (prefix) commands', () => {
     await expect(run(m, ['now'])).rejects.toThrow('Missing Permissions');
     const ok = lens.wrapMessageCommand('ping', (_m: Message) => 'pong');
     await expect(ok(message(client).message)).resolves.toBe('pong');
-    await settle();
-    await lens.flush();
+    await flushed(lens);
 
     // By command, not by position: each event waits for its user hash, and two hashes can finish in either order.
     const events = collector.events('message_command');
@@ -163,8 +161,7 @@ describe('message (prefix) commands', () => {
     const { collector, client, lens } = setup();
     await settle();
     lens.trackMessageCommand(message(client).message, { command: 'balance', failed: true, durationMs: 5 });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('message_command')[0]).toMatchObject({ command: 'balance', outcome: 'error' });
     expect(collector.events('message_command')[0]).not.toHaveProperty('errorClass');
   });
@@ -177,8 +174,7 @@ describe('message (prefix) commands', () => {
     lens.trackMessageCommand(m, { command: '' });
     lens.trackMessageCommand(m, { command: 'x'.repeat(33) });
     lens.trackMessageCommand(m, { command: 42 as unknown as string });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     const events = collector.events('message_command');
     expect(events).toHaveLength(1);
     expect(events[0]?.optionValues).toEqual({ duration: '10m' });
@@ -193,8 +189,7 @@ describe('message (prefix) commands', () => {
       command: 'mute',
       optionValues: { target: '<@998877665544332211>', duration: '10m' },
     });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('message_command')[0]?.optionValues).toEqual({ duration: '10m' });
     expect(collector.raw()).not.toContain('998877665544332211');
   });
@@ -210,8 +205,7 @@ describe('message (prefix) commands', () => {
       member: undefined,
     }).message;
     lens.trackMessageCommand(dm, { command: 'help' });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     const events = collector.events('message_command');
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ command: 'help', memberTier: 'dm' });
@@ -222,8 +216,7 @@ describe('message (prefix) commands', () => {
     const audit = setup({ mode: 'audit' }, 'audit');
     await settle();
     audit.lens.trackMessageCommand(message(audit.client).message, { command: 'warn' });
-    await settle();
-    await audit.lens.flush();
+    await flushed(audit.lens);
     expect(audit.collector.events('message_command')[0]?.actor).toEqual({
       userId: MEMBER_ID,
       username: 'prefixer',
@@ -233,8 +226,7 @@ describe('message (prefix) commands', () => {
     const halfway = setup({ mode: 'audit' }, 'privacy');
     await settle();
     halfway.lens.trackMessageCommand(message(halfway.client).message, { command: 'warn' });
-    await settle();
-    await halfway.lens.flush();
+    await flushed(halfway.lens);
     expect(halfway.collector.events('message_command')[0]).not.toHaveProperty('actor');
     expect(halfway.collector.raw()).not.toContain(MEMBER_ID);
   });
@@ -251,8 +243,7 @@ describe('message (prefix) commands', () => {
     const { collector, client, lens } = setup({ disable: ['interactions'] });
     await settle();
     lens.trackMessageCommand(message(client).message, { command: 'ban' });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(collector.events('message_command')).toHaveLength(0);
   });
 });
@@ -272,8 +263,7 @@ describe('wrap() with a handler shared by slash and prefix commands', () => {
     client.emit(Events.InteractionCreate, interaction);
     await handler(interaction);
     await interaction.reply({ content: 'done' });
-    await settle();
-    await lens.flush();
+    await flushed(lens);
     expect(lens.stats().internalErrors).not.toHaveProperty('wrap');
     expect(collector.events('interaction')[0]?.handlerMs).toEqual(expect.any(Number));
   });
