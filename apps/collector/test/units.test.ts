@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { batchJsonSchema } from '@shardlens/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Db } from '../src/db.js';
@@ -22,6 +24,12 @@ const base = {
   SHARDLENS_SESSION_SECRET: 'x'.repeat(40),
   SHARDLENS_SETTINGS_KEY: Buffer.alloc(32, 1).toString('base64'),
 };
+
+/** A full garbage collection now, without starting Node with `--expose-gc`. */
+function collectGarbage(): void {
+  setFlagsFromString('--expose-gc');
+  (runInNewContext('gc') as () => void)();
+}
 
 /** A collector on a fake pool. */
 function serve(config: Config, db: Db) {
@@ -401,12 +409,24 @@ describe('live tiles stream', () => {
     const app = await serve(config, db);
     const address = await app.listen({ port: 0, host: '127.0.0.1' });
     const aborted = new AbortController();
-    const open = (visitor: string) =>
-      fetch(`${address}/v1/live`, { signal: aborted.signal, headers: { 'x-forwarded-for': visitor } });
+    // Held to the end: fetch cancels the body of a response that is garbage collected, which closes its stream and
+    // frees its slot.
+    const streams: Response[] = [];
+    const open = async (visitor: string) => {
+      const res = await fetch(`${address}/v1/live`, {
+        signal: aborted.signal,
+        headers: { 'x-forwarded-for': visitor },
+      });
+      streams.push(res);
+      return res.status;
+    };
     try {
-      for (let i = 0; i < 10; i++) expect((await open('198.51.100.1')).status).toBe(200);
-      expect((await open('198.51.100.1')).status).toBe(503);
-      expect((await open('198.51.100.2')).status).toBe(200);
+      for (let i = 0; i < 10; i++) expect(await open('198.51.100.1')).toBe(200);
+      // As a busy CI runner may, at the worst moment.
+      collectGarbage();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(await open('198.51.100.1')).toBe(503);
+      expect(await open('198.51.100.2')).toBe(200);
     } finally {
       aborted.abort();
       await app.close();
