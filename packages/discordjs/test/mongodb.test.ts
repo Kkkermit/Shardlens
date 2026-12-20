@@ -209,4 +209,24 @@ describe('the mongodb option', () => {
       void lens.shutdown({ timeoutMs: 0 });
     }
   });
+
+  it('ignores a raw retention the collector would refuse to start with, instead of recording nothing', () => {
+    // Read from an environment variable, it is a string, or NaN when the variable isn't set.
+    for (const rawRetentionDays of ['30', Number.NaN, 7.5, 120]) {
+      const warn = vi.fn();
+      const lens = createShardlens(new Client({ intents: [GatewayIntentBits.Guilds] }), {
+        mongodb: { ...settings, rawRetentionDays },
+        logger: { warn },
+      } as never);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('rawRetentionDays must be a whole number'));
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('nothing is recorded'));
+      void lens.shutdown({ timeoutMs: 0 });
+    }
+    const warn = vi.fn();
+    void createShardlens(new Client({ intents: [GatewayIntentBits.Guilds] }), {
+      mongodb: { ...settings, rawRetentionDays: 14 },
+      logger: { warn },
+    }).shutdown({ timeoutMs: 0 });
+    expect(warn).not.toHaveBeenCalled();
+  });
 });
