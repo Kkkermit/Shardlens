@@ -69,6 +69,9 @@ const GAUGE_INTERVAL_MS = 30_000;
 const MIN_GAUGE_INTERVAL_MS = 10_000;
 const MAX_GAUGE_INTERVAL_MS = 60 * 60_000;
 const MINUTE_MS = 60_000;
+/** With `mongodb`, every write lands in the owner's own database: fewer, larger batches, and gauges once a minute. */
+const MONGODB_FLUSH_INTERVAL_MS = 10_000;
+const MONGODB_GAUGE_INTERVAL_MS = 60_000;
 /** A minute's REST window goes this long after the minute: a timer can fire a millisecond early. */
 const REST_WINDOW_DELAY_MS = 250;
 const APP_INFO_INTERVAL_MS = 30 * 60_000;
@@ -270,7 +273,11 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     source: () => detectSource(client, instance),
     ...(options.environment !== undefined ? { environment: options.environment } : {}),
     ...(options.release !== undefined ? { release: options.release } : {}),
-    ...(options.flushIntervalMs !== undefined ? { flushIntervalMs: options.flushIntervalMs } : {}),
+    ...(options.flushIntervalMs !== undefined
+      ? { flushIntervalMs: options.flushIntervalMs }
+      : collector
+        ? { flushIntervalMs: MONGODB_FLUSH_INTERVAL_MS }
+        : {}),
     ...(options.maxBatchSize !== undefined ? { maxBatchSize: options.maxBatchSize } : {}),
     ...(options.maxQueueSize !== undefined ? { maxQueueSize: options.maxQueueSize } : {}),
     ...(options.sampleRate !== undefined ? { sampleRate: options.sampleRate } : {}),
@@ -514,7 +521,11 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
   }
 
   // The core client's flush interval and queue size, with the same fallbacks for values that aren't numbers.
-  const flushIntervalMs = Number.isFinite(options.flushIntervalMs) ? (options.flushIntervalMs as number) : 5_000;
+  const flushIntervalMs = Number.isFinite(options.flushIntervalMs)
+    ? (options.flushIntervalMs as number)
+    : collector
+      ? MONGODB_FLUSH_INTERVAL_MS
+      : 5_000;
   const maxQueueSize = Number.isFinite(options.maxQueueSize) ? (options.maxQueueSize as number) : 10_000;
   const flushTick = Math.min(2 ** 31 - 1, Math.max(250, flushIntervalMs));
   every(flushTick, 'guildProfiles', () => {
@@ -547,7 +558,9 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
   // Like the other numeric options, the default for anything that isn't a number, as an unset environment variable is.
   const gaugeIntervalMs = Number.isFinite(options.gaugeIntervalMs)
     ? Math.min(MAX_GAUGE_INTERVAL_MS, Math.max(MIN_GAUGE_INTERVAL_MS, Math.round(options.gaugeIntervalMs as number)))
-    : GAUGE_INTERVAL_MS;
+    : collector
+      ? MONGODB_GAUGE_INTERVAL_MS
+      : GAUGE_INTERVAL_MS;
   // The dashboard and the "Shards not reporting" alert count a shard as down once its last ping is 2 minutes old, so
   // with the other gauges further apart than a minute, pings go on their own as often as by default.
   const pingsApart = gaugeIntervalMs > MINUTE_MS;

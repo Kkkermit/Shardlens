@@ -160,6 +160,21 @@ describe('the mongodb option', () => {
     );
   });
 
+  it("samples gauges once a minute, unless told otherwise, as every write lands in the bot owner's database", async () => {
+    vi.useFakeTimers();
+    const windows = async (options: { gaugeIntervalMs?: number }) => {
+      const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+      const lens = createShardlens(client, { mongodb: settings, logger: quiet, ...options });
+      const before = lens.stats().queueDepth;
+      await vi.advanceTimersByTimeAsync(119_000);
+      const after = lens.stats().queueDepth;
+      await lens.shutdown({ timeoutMs: 10 });
+      return after - before;
+    };
+    expect(await windows({})).toBe(1);
+    expect(await windows({ gaugeIntervalMs: 30_000 })).toBe(3);
+  });
+
   it('warns once, and only about the connection string, when it is missing or not MongoDB', () => {
     for (const mongodb of [undefined, '', 'postgres://localhost/db', { uri: 42 }]) {
       const warn = vi.fn();
