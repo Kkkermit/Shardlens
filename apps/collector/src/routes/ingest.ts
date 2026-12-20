@@ -115,7 +115,9 @@ export async function ingestRoutes(app: FastifyInstance, deps: Deps, appState: A
         const { envelope } = parsed;
         if (envelope.app.id !== auth.appId) return reply.code(403).send({ error: 'app_mismatch' });
 
-        const appRecord = await appState.app(auth.appId);
+        // Who ran what is stored only while the app is in audit mode, so an audit batch checks the mode in the store:
+        // switched off from any process, it stops at once, not once this process's copy of the settings expires.
+        const appRecord = await appState.app(auth.appId, { fresh: envelope.mode === 'audit' });
         if (envelope.mode === 'audit' && appRecord?.mode !== 'audit') {
           return reply.code(400).send({ error: 'audit_mode_disabled' });
         }

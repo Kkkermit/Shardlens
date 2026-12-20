@@ -6,9 +6,11 @@ import type { Db } from '../src/db.js';
 import type { Config } from '../src/env.js';
 import { runAlerts } from '../src/jobs/alerts.js';
 import { runReports } from '../src/jobs/reports.js';
+import { LiveHub } from '../src/live.js';
 import { ALERT_METRICS } from '../src/routes/admin.js';
-import { seedKey } from '../src/security/auth.js';
+import { KeyStore, seedKey } from '../src/security/auth.js';
 import { auditCipher } from '../src/security/crypto.js';
+import { buildServer } from '../src/server.js';
 import type { Mongo } from '../src/storage/mongodb/connect.js';
 import {
   APP_ID,
@@ -1119,5 +1121,29 @@ describe('reliability, premium and badge queries', () => {
     expect(res.headers['content-type']).toContain('image/svg+xml');
     expect(res.headers['cache-control']).toBe('public, max-age=600');
     expect(res.body).toContain('servers');
+  });
+});
+
+describe('audit mode turned off', () => {
+  it('stores who ran what in no process once audit mode is off, not even one that read the settings before', async () => {
+    // Another process of the bot on the same database, which keeps what it reads of the app's settings for a while.
+    const other = await buildServer({
+      config: h.config,
+      store: h.store,
+      keys: new KeyStore(h.store),
+      live: new LiveHub(h.store.live.channel()),
+    });
+    try {
+      await h.app.inject({ method: 'PUT', url: '/v1/settings', ...asAdmin(), payload: { mode: 'audit' } });
+      const { hasher, period } = await sdkHasher(h.app);
+      const user = (await hasher.hash(USER, period))!;
+      const batch = () => ingest(other, envelope([interaction(user, { actor: { userId: USER } })], { mode: 'audit' }));
+      expect((await batch()).statusCode).toBe(202);
+      await h.app.inject({ method: 'PUT', url: '/v1/settings', ...asAdmin(), payload: { mode: 'privacy' } });
+      const res = await batch();
+      expect(res.json()).toEqual({ error: 'audit_mode_disabled' });
+    } finally {
+      await other.close();
+    }
   });
 });
