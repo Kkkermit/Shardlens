@@ -815,10 +815,16 @@ describe('MongoStore', () => {
       expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
     });
 
-    // The next run finds the minutes as they should be, and only the stopped run's marks say their hours aren't.
-    it.each(['rollup1h', 'rollup1d'] as const)(
-      'carries minutes up on the next run when a run stopped before writing %s',
-      async (stopsAt) => {
+    // The next run finds the minutes as they should be, and only the stopped run's marks say their hours aren't: while
+    // the events are in its recent window, and once they have left it.
+    it.each([
+      { stopsAt: 'rollup1h', later: 0 },
+      { stopsAt: 'rollup1d', later: 0 },
+      { stopsAt: 'rollup1h', later: 10 * MINUTE },
+      { stopsAt: 'rollup1d', later: 10 * MINUTE },
+    ] as const)(
+      'carries minutes up on a run $later ms later when a run stopped before writing $stopsAt',
+      async ({ stopsAt, later }) => {
         const ts = Date.now() - 30_000;
         await write([interaction(user(1), { command: 'stopped', ts })]);
         const target = m.c[stopsAt];
@@ -834,7 +840,7 @@ describe('MongoStore', () => {
         const filter = { metric: 'interactions', 'dims.command': 'stopped' };
         expect(await rollup('1m', filter)).toHaveLength(1);
         expect(await rollup('1d', filter)).toHaveLength(0);
-        await store.jobs.runRollups();
+        await store.jobs.runRollups(new Date(Date.now() + later));
         expect((await rollup('1h', filter))[0]?.count).toBe(1);
         expect((await rollup('1d', filter))[0]?.count).toBe(1);
         expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
@@ -1283,6 +1289,15 @@ describe('MongoStore', () => {
       expect(run.length).toBeLessThanOrEqual(30);
       const quiet = await sent((s) => s.jobs.runUniques());
       expect(quiet.length).toBeLessThanOrEqual(1 + 4 * 2);
+    });
+
+    it('sends two commands and writes nothing on a run while the bot is quiet', async () => {
+      await write(flush(5));
+      await store.jobs.runRollups(new Date());
+      const later = Date.now() + 10 * MINUTE;
+      const run = (s: Store) => s.jobs.runRollups(new Date(later), { since: new Date(later - MINUTE) });
+      expect(await sent(run)).toEqual(['find', 'aggregate']);
+      expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
     });
 
     it('rewrites no rollup when nothing changed, and only the minute, hour and day of a new event', async () => {

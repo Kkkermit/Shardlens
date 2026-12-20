@@ -205,7 +205,7 @@ async function rollupFromRaw(
   for (const source of ROLLUP_SOURCES) {
     const rows = await source
       .from(m.c)
-      .aggregate<SourceRow>(source.pipeline(apps, from, to, grain))
+      .aggregate<SourceRow>([{ $match: source.match(apps, from, to) }, ...source.group(grain)])
       .toArray();
     const docs = fold(rows);
     if (!docs.every(finite)) {
@@ -394,6 +394,29 @@ export async function backfillRollups(m: Mongo, from: Date, to: Date, now = new 
   await recompute(m, from.getTime(), to.getTime(), now, await appRetention(m, now), [], () => true);
 }
 
+/**
+ * Whether a run has anything to do: a minute marked before `end`, or a single event that a source rolls up in
+ * [from, end). One round trip however many sources, each stopping at its first match on an index, so a run while the
+ * bot is quiet costs next to nothing.
+ */
+async function anythingToDo(m: Mongo, apps: string[], from: Date, end: Date): Promise<boolean> {
+  const found = await m.c.dirtyBuckets
+    .aggregate([
+      { $match: { '_id.bucket': { $lt: end } } },
+      { $limit: 1 },
+      ...ROLLUP_SOURCES.map((source) => ({
+        $unionWith: {
+          coll: source.from(m.c).collectionName,
+          pipeline: [{ $match: source.match(apps, from, end) }, { $limit: 1 }],
+        },
+      })),
+      { $limit: 1 },
+      { $project: { _id: 1 } },
+    ])
+    .toArray();
+  return found.length > 0;
+}
+
 function mergeWindows(windows: [number, number][]): [number, number][] {
   const sorted = [...windows].sort((a, b) => a[0] - b[0]);
   const out: [number, number][] = [];
@@ -414,6 +437,10 @@ function mergeWindows(windows: [number, number][]): [number, number][] {
  * Marks stay until the run that recomputed their minutes finishes, and the run marks its own recent minutes too: a run
  * that fails or dies leaves them for the next, which carries every group of those minutes up to its hour and day. A
  * mark raised again by a late event while the run works (`n`) stays.
+ *
+ * With nothing marked and no single event in the recent window, a run reads and writes nothing more: the minutes it
+ * would recompute are as the previous runs left them. Only erasure deletes single events that recent, and counts
+ * already rolled up may keep an erased user's events (ADR 0011).
  */
 export async function runRollups(
   m: Mongo,
@@ -425,6 +452,8 @@ export async function runRollups(
   const sinceFrom = opts.since ? floorTo(opts.since.getTime() - NOT_MARKED_MS, MINUTE) : end;
   const recentFrom = Math.max(end - MAX_RECENT_MS, Math.min(end - RECENT_MS, sinceFrom));
   const apps = await appRetention(m, now);
+  const appIds = apps.map((a) => a.appId);
+  if (!(await anythingToDo(m, appIds, new Date(recentFrom), new Date(end)))) return { windows: 0, skipped: [] };
   // The oldest marked minutes first, as many as one run takes, whichever apps marked them (a minute has a mark per
   // app and one of a run's). Those of the recent window are read before this run marks its own: a mark there now is a
   // late event's, or a run's that didn't finish. A backlog bigger than a run takes leaves them out of the first read.

@@ -9,5 +9,6 @@ bot running a command a second, that is about 90 rollup writes a minute instead 
 PostgreSQL alike, and a minute with nothing new writes nothing. On PostgreSQL, rows that didn't change are no longer
 locked or rewritten, so the rollup tables stop growing dead rows for vacuum to clear.
 
-On MongoDB, one hour or day whose figures overflow no longer stops every other hour and day of that run from being
-written.
+On MongoDB, a minute in which the bot is quiet now costs the rollup job two reads instead of about twenty commands
+and two writes, and one hour or day whose figures overflow no longer stops every other hour and day of that run from
+being written.
