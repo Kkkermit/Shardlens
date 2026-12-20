@@ -86,6 +86,46 @@ describe('the MongoDB runner', () => {
     expect(await c.secrets.countDocuments({ _id: `app:${APP_ID}` })).toBe(1);
   });
 
+  it('starts every process of a sharded bot at once on a new database, and stores each key once', async () => {
+    // Keys are told apart by a unique index on their hash: stored before it exists, two processes stored the same key
+    // twice, and the index (so every later start) failed on the copies for good.
+    const database = 'burst_start';
+    const all = await Promise.all(Array.from({ length: 6 }, () => start({ database })));
+    expect(new Set(all.map((c) => c.readKey)).size).toBe(1);
+    const { client } = (backing.store as MongoStore).mongo;
+    const keys = client.db(database).collection('shardlens_api_keys');
+    const copies = await keys.aggregate([{ $group: { _id: '$sha256', n: { $sum: 1 } } }]).toArray();
+    expect(copies.map((k) => k.n)).toEqual([1, 1, 1]);
+    expect(await keys.countDocuments({ revokedAt: { $exists: true } })).toBe(0);
+    expect((await keys.indexes()).find((i) => i.unique)?.key).toEqual({ sha256: 1 });
+    await start({ database });
+  });
+
+  it('starts on a database where processes that started together stored a key twice', async () => {
+    const database = 'key_copies';
+    await (await start({ database })).close();
+    const { client } = (backing.store as MongoStore).mongo;
+    const db = client.db(database);
+    const keys = db.collection<{ _id: string; scope: string; revokedAt?: Date }>('shardlens_api_keys');
+    // As collector 1.3.0 could leave it: no unique index, a revoked and an active copy of one key, two active of another.
+    await keys.dropIndex('sha256_1');
+    await db.collection<{ _id: string }>('shardlens_counters').deleteOne({ _id: 'index_layout' });
+    const [ingest, read] = await Promise.all(['ingest', 'read'].map((scope) => keys.findOne({ scope })));
+    await keys.insertMany([
+      { ...ingest!, _id: '0', revokedAt: new Date() },
+      { ...read!, _id: '7' },
+    ]);
+
+    const collector = await start({ database });
+    expect((await keys.find().toArray()).map((k) => [k._id, k.revokedAt])).toEqual([
+      ['1', undefined],
+      ['2', undefined],
+      ['3', undefined],
+    ]);
+    expect((await keys.indexes()).find((i) => i.unique)?.key).toEqual({ sha256: 1 });
+    expect((await collector.fetch('http://localhost/v1/config')).status).toBe(200);
+  });
+
   it('serves the dashboard from the first process that asks for the port, and signs in once by link', async () => {
     const port = 18_000 + Math.floor(Math.random() * 1_000);
     const first = await start({ dashboard: { port } });

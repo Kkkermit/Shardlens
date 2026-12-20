@@ -51,8 +51,8 @@ async function onMongo(url: string) {
       SHARDLENS_SETTINGS_KEY: process.env.SHARDLENS_SETTINGS_KEY?.trim() || secrets?.settingsKey,
     });
     const store = new MongoStore(m);
-    if (secrets) await seedGeneratedKeys(store, config.appId, secrets);
-    return { collector: await startCollector(config, store, []), close: () => m.client.close() };
+    const seedKeys = secrets && (() => seedGeneratedKeys(store, config.appId, secrets));
+    return { collector: await startCollector(config, store, [], { seedKeys }), close: () => m.client.close() };
   } catch (error) {
     await m.client.close().catch(() => undefined);
     throw error;

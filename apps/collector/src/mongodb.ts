@@ -147,7 +147,6 @@ export async function startMongoCollector(options: MongoCollectorOptions): Promi
     const appId = options.appId ?? (await onlyApp(m.c));
     const store = new MongoStore(m);
     const secrets = await appSecrets(m.c, appId);
-    await seedGeneratedKeys(store, appId, secrets);
     const dashboard = options.dashboard;
     const port = dashboard?.port ?? 8080;
     const host = dashboard?.host ?? '127.0.0.1';
@@ -176,7 +175,11 @@ export async function startMongoCollector(options: MongoCollectorOptions): Promi
     };
     const links = dashboard ? new SignInLinks() : undefined;
     const start = (listen: boolean) =>
-      startCollector(config, store, [], { listen, signInLinks: listen ? links : undefined });
+      startCollector(config, store, [], {
+        listen,
+        signInLinks: listen ? links : undefined,
+        seedKeys: () => seedGeneratedKeys(store, appId, secrets),
+      });
     let collector: Awaited<ReturnType<typeof startCollector>>;
     try {
       collector = await start(dashboard !== undefined);

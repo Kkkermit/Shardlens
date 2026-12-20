@@ -15,7 +15,8 @@ interface Entry {
  * What ingest needs to know about an app for every batch (its settings, the salt periods still alive, how long audit
  * rows are kept), read from the store at most every 30 seconds instead of on every batch. This collector forgets an
  * app as soon as it changes the app's settings itself (`forget`); other processes of a bot see a change within 30
- * seconds, well inside the hour an SDK takes to pick new settings up from `/v1/config`.
+ * seconds, well inside the hour an SDK takes to pick new settings up from `/v1/config`. Audit mode is the exception:
+ * ingest reads it afresh for each audit batch, so turning it off stops storing who ran what at once.
  */
 export class AppStateCache {
   readonly #store: Store;
@@ -36,9 +37,10 @@ export class AppStateCache {
     return entry;
   }
 
-  async app(appId: string): Promise<AppRecord | undefined> {
+  /** `fresh` reads the store whatever is cached, and caches what it read. */
+  async app(appId: string, opts: { fresh?: boolean } = {}): Promise<AppRecord | undefined> {
     const entry = this.#entry(appId);
-    if (entry.app && Date.now() - entry.app.at < TTL_MS) return entry.app.value;
+    if (!opts.fresh && entry.app && Date.now() - entry.app.at < TTL_MS) return entry.app.value;
     const value = await this.#store.apps.get(appId);
     entry.app = { value, at: Date.now() };
     return value;

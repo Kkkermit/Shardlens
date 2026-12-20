@@ -94,7 +94,8 @@ unless you choose otherwise, from 7 to 90. On your bot's MongoDB, choose in your
 `mongodb: { uri: process.env.MONGODB_URI, rawRetentionDays: 14 }`. With a collector on a server, set
 [`SHARDLENS_RAW_RETENTION_DAYS`](../../reference/environment/#retention) on it; in
 [embedded mode](../../self-hosting/embedded/#options), pass `rawRetentionDays` to `startEmbeddedCollector`. Any of
-these wins over the dashboard's **Settings → General**; leave them out to choose there.
+these wins over the dashboard's **Settings → General**; leave them out to choose there. In your bot's code, a value
+outside 7 to 90 or not a whole number (a string read from an environment variable, say) is ignored with a warning.
 
 Charts by hour and day are kept regardless. Command and server details, funnels and retention cohorts reach back only
 as far as single events are kept. More in [Keep fewer days](../../self-hosting/mongodb/#keep-fewer-days).
