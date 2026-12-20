@@ -45,7 +45,15 @@ import { describeMessageCommand, type MessageCommandInfo, type MessageCommandRun
 import { MongoDBCollector } from './mongodb.js';
 import type { MetricGroup, MongoDBOptions, ShardlensOptions } from './options.js';
 import { installRestHooks, type RestHooks } from './rest.js';
-import { appInfo, commandRegistry, defaultInstance, detectSource, gaugeWindow, ownsShardZero } from './runtime.js';
+import {
+  appInfo,
+  commandRegistry,
+  defaultInstance,
+  detectSource,
+  gaugeWindow,
+  ownsShardZero,
+  pingWindow,
+} from './runtime.js';
 import { FileSpool } from './spool.js';
 import { clampedInt, LruMap, SDK_NAME, SDK_VERSION, SNOWFLAKE } from './util.js';
 
@@ -58,6 +66,8 @@ export { createPrivacyCommand, type PrivacyCommand, type PrivacyCommandOptions }
 export { normaliseRoute } from './util.js';
 
 const GAUGE_INTERVAL_MS = 30_000;
+const MIN_GAUGE_INTERVAL_MS = 10_000;
+const MAX_GAUGE_INTERVAL_MS = 60 * 60_000;
 const MINUTE_MS = 60_000;
 /** A minute's REST window goes this long after the minute: a timer can fire a millisecond early. */
 const REST_WINDOW_DELAY_MS = 250;
@@ -534,7 +544,22 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
 
   const loop = disabled.has('process') ? undefined : monitorEventLoopDelay({ resolution: 20 });
   loop?.enable();
-  if (!disabled.has('process')) every(GAUGE_INTERVAL_MS, 'gauges', () => enqueue(gaugeWindow(client, loop), 0));
+  // Like the other numeric options, the default for anything that isn't a number, as an unset environment variable is.
+  const gaugeIntervalMs = Number.isFinite(options.gaugeIntervalMs)
+    ? Math.min(MAX_GAUGE_INTERVAL_MS, Math.max(MIN_GAUGE_INTERVAL_MS, Math.round(options.gaugeIntervalMs as number)))
+    : GAUGE_INTERVAL_MS;
+  // The dashboard and the "Shards not reporting" alert count a shard as down once its last ping is 2 minutes old, so
+  // with the other gauges further apart than a minute, pings go on their own as often as by default.
+  const pingsApart = gaugeIntervalMs > MINUTE_MS;
+  if (!disabled.has('process')) {
+    every(gaugeIntervalMs, 'gauges', () => enqueue(gaugeWindow(client, loop, !pingsApart), 0));
+    if (pingsApart) {
+      every(GAUGE_INTERVAL_MS, 'pings', () => {
+        const window = pingWindow(client);
+        if (window) enqueue(window, 0);
+      });
+    }
+  }
   if (options.refreshGuildCounts && !disabled.has('guilds')) {
     const refresher = new CountRefresher();
     let refreshing = false;

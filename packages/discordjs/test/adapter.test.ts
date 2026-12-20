@@ -186,6 +186,69 @@ describe('options', () => {
     release?.();
   });
 
+  it('sends gauges as often as gaugeIntervalMs says, from 10 seconds to an hour', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const gaugesEvery = (options: Partial<ShardlensOptions>) => {
+      const gauges: unknown[] = [];
+      setup(undefined, {
+        ...options,
+        exporters: [{ name: 'test', observe: (e) => void (e.type === 'gauge_window' && gauges.push(e)) }],
+      });
+      return gauges;
+    };
+    // The longest first, so the lenses made after it don't run their timers for an hour.
+    for (const [given, expected] of [
+      [10 * 60 * 60_000, 60 * 60_000],
+      [60_000, 60_000],
+      [1_000, 10_000],
+      [Number.NaN, 30_000],
+      ['60000', 30_000],
+      [undefined, 30_000],
+    ] as const) {
+      const gauges = gaugesEvery({ gaugeIntervalMs: given as unknown as number });
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(gauges, String(given)).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(gauges, String(given)).toHaveLength(1);
+    }
+    const off = gaugesEvery({ gaugeIntervalMs: 10_000, disable: ['process'] });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(off).toHaveLength(0);
+  });
+
+  it('sends shard pings at least once a minute, apart from the other gauges when they are further apart', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const sent = (gaugeIntervalMs: number) => {
+      const windows: string[][] = [];
+      const { client } = setup(undefined, {
+        gaugeIntervalMs,
+        exporters: [
+          {
+            name: 'test',
+            observe: (e) => {
+              const gauges = (e as unknown as { gauges?: { name: string }[] }).gauges;
+              if (e.type === 'gauge_window' && gauges) windows.push(gauges.map((g) => g.name));
+            },
+          },
+        ],
+      });
+      (client.ws.shards as unknown as Map<number, unknown>).set(0, { id: 0, ping: 42 });
+      return windows;
+    };
+    const apart = sent(10 * 60_000);
+    const together = sent(60_000);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+    const pingsOnly = apart.filter((names) => names.every((name) => name === 'shard.ping_ms'));
+    const others = apart.filter((names) => names.includes('memory.rss_bytes'));
+    expect(pingsOnly).toHaveLength(20);
+    expect(others).toHaveLength(1);
+    expect(others[0]).not.toContain('shard.ping_ms');
+
+    expect(together).toHaveLength(10);
+    for (const names of together) expect(names).toEqual(expect.arrayContaining(['shard.ping_ms', 'memory.rss_bytes']));
+  });
+
   it('never keeps the process running for its own timers', () => {
     const { client } = makeDiscordClient(() => new Response(null, { status: 204 }));
     clients.push(client);

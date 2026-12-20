@@ -22,7 +22,7 @@ export const RETENTION = {
   hash: 'In unique-user counts until the salt for its period is destroyed (period end + 7 days); raw rows expire after 35 days (configurable 7–90)',
   guild: 'While the bot is installed, plus 90 days after it leaves',
   registry: 'While the command stays registered',
-  gauge: '30 days as sent (every 30 seconds for process gauges), then deleted',
+  gauge: '30 days as sent (every 30 seconds for process gauges, or as `gaugeIntervalMs` sets), then deleted',
   latest: 'Latest value only',
   history: 'No automatic expiry. A user hash in it can no longer be linked to anyone once its salt is destroyed',
 } as const;

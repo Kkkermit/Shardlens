@@ -274,7 +274,7 @@ export const InvalidRequestWarning = Base.extend({
   remainingTime: z.number(),
 });
 
-/** Process and gateway gauges, sampled every 30 seconds. */
+/** Process and gateway gauges, sampled every 30 seconds unless `gaugeIntervalMs` says otherwise. */
 export const GaugeWindow = Base.extend({
   type: z.literal('gauge_window'),
   gauges: z
