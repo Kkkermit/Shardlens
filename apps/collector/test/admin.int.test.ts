@@ -180,7 +180,7 @@ describe('admin access', () => {
     expect(noCsrf.statusCode).toBe(403);
   });
 
-  it('lets no cache keep an answer: settings, keys, alerts, queries, sign-in errors', async () => {
+  it('lets no cache keep an answer: settings, keys, alerts, metadata, sign-in errors', async () => {
     const admin = { cookies: { shardlens_session: adminCookie } };
     const answers = {
       settings: await h.app.inject({ method: 'GET', url: '/v1/settings', ...admin }),
