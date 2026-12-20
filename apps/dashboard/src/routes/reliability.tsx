@@ -210,7 +210,7 @@ export function ReliabilityPage() {
             />
           </Panel>
           <div className="grid two">
-            <Panel title="Shards" subtitle="Gateway ping, sampled every 30 seconds">
+            <Panel title="Shards" subtitle="Gateway ping, sampled every 30 seconds by default">
               {d && d.shards.length > 0 ? (
                 <DataTable
                   caption="Shards"

@@ -56,6 +56,12 @@ The collector logs a warning at start-up when the bot or you would have no way i
   can't be read without them, including from backups.
 </Aside>
 
+## Retention
+
+| Variable                       | Default            | What it is |
+| ------------------------------ | ------------------ | ---------- |
+| `SHARDLENS_RAW_RETENTION_DAYS` | Settings (35 days) | Optional. Days single events (commands, REST calls, custom events, …) are kept, 7 to 90, decided here instead of in **Settings → General**, which then shows the number but can't change it. Fewer days take less disk and, on MongoDB, fewer deletes. Charts by hour and day are kept regardless; command and server details, funnels and retention cohorts reach back only as far as single events are kept. Give every collector instance the same value: each one sets it as it starts. A bot on MongoDB sets it in its code instead: [`rawRetentionDays`](../../self-hosting/mongodb/#keep-fewer-days). |
+
 ## Server
 
 | Variable                  | Default   | What it is                                                                          |

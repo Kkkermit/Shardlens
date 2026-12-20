@@ -214,10 +214,15 @@ export function openApiDocument(version = collectorVersion()): Record<string, un
           tags: ['Admin'],
           summary: 'Change settings',
           description:
-            'Audit retention above 90 days is rejected. Audit mode needs `SHARDLENS_AUDIT_KEY` on the collector.',
+            'Audit retention above 90 days is rejected. Audit mode needs `SHARDLENS_AUDIT_KEY` on the collector. The mode and the raw retention can only be sent unchanged while `SHARDLENS_MODE` and `SHARDLENS_RAW_RETENTION_DAYS` set them (`modeSetByEnvironment` and `rawRetentionDaysSetByEnvironment` in the settings).',
           security: [{ session: [] }],
           requestBody: body(SettingsPatch),
-          responses: { '200': { description: 'Updated settings' }, '400': error('Invalid settings'), ...admin },
+          responses: {
+            '200': { description: 'Updated settings' },
+            '400': error('Invalid settings'),
+            '409': error("A change to a setting the collector's configuration decides"),
+            ...admin,
+          },
         },
       },
       '/v1/keys': {

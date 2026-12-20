@@ -1,11 +1,15 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { uuidv7 } from '@shardlens/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startCollector } from '../src/app.js';
+import type { Db } from '../src/db.js';
+import type { Config } from '../src/env.js';
 import { runAlerts } from '../src/jobs/alerts.js';
 import { runReports } from '../src/jobs/reports.js';
 import { ALERT_METRICS } from '../src/routes/admin.js';
 import { seedKey } from '../src/security/auth.js';
 import { auditCipher } from '../src/security/crypto.js';
+import type { Mongo } from '../src/storage/mongodb/connect.js';
 import {
   APP_ID,
   envelope,
@@ -13,7 +17,9 @@ import {
   INGEST_KEY,
   ingest,
   interaction,
+  mongoStore,
   onPostgres,
+  postgresStore,
   query,
   READ_KEY,
   sdkHasher,
@@ -340,6 +346,89 @@ describe('admin access', () => {
     const settings = await h.app.inject({ method: 'GET', url: '/v1/settings', cookies: { shardlens_session: former } });
     expect(settings.statusCode).toBe(403);
     expect(settings.json()).toEqual({ error: 'not_a_team_member' });
+  });
+});
+
+describe('raw retention set by the configuration', () => {
+  const settings = () => h.app.inject({ method: 'GET', url: '/v1/settings', ...asAdmin() });
+  const save = (payload: object) => h.app.inject({ method: 'PUT', url: '/v1/settings', ...asAdmin(), payload });
+
+  it('can be changed in Settings while the configuration leaves it out', async () => {
+    expect((await settings()).json()).toMatchObject({ rawRetentionDays: 35, rawRetentionDaysSetByEnvironment: false });
+    expect((await save({ rawRetentionDays: 6 })).statusCode).toBe(400);
+    expect((await save({ rawRetentionDays: 91 })).statusCode).toBe(400);
+    const changed = await save({ rawRetentionDays: 21 });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json()).toMatchObject({ rawRetentionDays: 21 });
+    expect((await save({ rawRetentionDays: 35 })).statusCode).toBe(200);
+  });
+
+  it('keeps the number the collector was configured with, whatever Settings asks for', async () => {
+    h.config.rawRetentionDays = 14;
+    await h.store.apps.update(APP_ID, { rawRetentionDays: 14 });
+    try {
+      expect((await settings()).json()).toMatchObject({ rawRetentionDays: 14, rawRetentionDaysSetByEnvironment: true });
+      const change = await save({ rawRetentionDays: 30 });
+      expect(change.statusCode).toBe(409);
+      expect(change.json()).toMatchObject({ error: 'raw_retention_set_by_environment' });
+      expect(change.json().message).toContain('SHARDLENS_RAW_RETENTION_DAYS');
+      expect((await h.store.apps.get(APP_ID))?.rawRetentionDays).toBe(14);
+      // Saving the rest of the form, which sends the same number back, still works.
+      const same = await save({ rawRetentionDays: 14, timezone: 'UTC' });
+      expect(same.statusCode).toBe(200);
+      expect(same.json()).toMatchObject({ rawRetentionDays: 14, rawRetentionDaysSetByEnvironment: true });
+    } finally {
+      h.config.rawRetentionDays = undefined;
+      await h.store.apps.update(APP_ID, { rawRetentionDays: 35 });
+    }
+  });
+
+  it('is applied as the collector starts, and each change recorded once in the admin audit', async () => {
+    const backing = await (onPostgres ? postgresStore : mongoStore)();
+    /** Starts a collector with these settings, reads its settings as the owner, and stops it. */
+    const start = async (overrides: Partial<Config>) => {
+      const collector = await startCollector({ ...h.config, ...overrides }, backing.store, [], { listen: false });
+      try {
+        const session = await testSession(backing.store, 'discord', ADMIN);
+        const settings = await collector.server.inject({
+          method: 'GET',
+          url: '/v1/settings',
+          cookies: { shardlens_session: session },
+        });
+        return settings.json() as { rawRetentionDays: number; rawRetentionDaysSetByEnvironment: boolean };
+      } finally {
+        await collector.stop();
+      }
+    };
+    const fromEnvironment = async () =>
+      onPostgres
+        ? (
+            await (backing.db as Db).query<{ details: object }>(
+              "SELECT details FROM admin_audit WHERE action = 'settings_update' ORDER BY id",
+            )
+          ).rows.map((r) => r.details)
+        : (
+            await (backing.mongo as Mongo).c.adminAudit.find({ action: 'settings_update' }).sort({ _id: 1 }).toArray()
+          ).map((d) => d.details);
+    try {
+      expect(await start({})).toMatchObject({ rawRetentionDays: 35, rawRetentionDaysSetByEnvironment: false });
+      expect(await start({ rawRetentionDays: 14 })).toMatchObject({
+        rawRetentionDays: 14,
+        rawRetentionDaysSetByEnvironment: true,
+      });
+      // Every process of a bot applies it as it starts: only the first finds anything to change.
+      await start({ rawRetentionDays: 14 });
+      await start({ rawRetentionDays: 21, mode: 'audit' });
+      expect(await backing.store.apps.get(APP_ID)).toMatchObject({ rawRetentionDays: 21, mode: 'audit' });
+      // Left out again, the number stays what it was, and Settings decides from then on.
+      expect(await start({})).toMatchObject({ rawRetentionDays: 21, rawRetentionDaysSetByEnvironment: false });
+      expect(await fromEnvironment()).toEqual([
+        { fields: ['rawRetentionDays'], by: 'environment' },
+        { fields: ['mode', 'rawRetentionDays'], by: 'environment' },
+      ]);
+    } finally {
+      await backing.close();
+    }
   });
 });
 

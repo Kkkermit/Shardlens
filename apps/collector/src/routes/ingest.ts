@@ -1,5 +1,7 @@
 import { type Event, parseBatch } from '@shardlens/schema';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { AppStateCache } from '../ingest/app-state.js';
+import { parseUserHash } from '../ingest/codes.js';
 import { bearerToken, type KeyAuth } from '../security/auth.js';
 import { auditCipher } from '../security/crypto.js';
 import { gunzipBounded } from '../security/gzip.js';
@@ -40,7 +42,7 @@ function sealActor(item: IngestItem, audit: Audit | undefined): IngestItem {
 }
 
 /** `POST /v1/ingest`: SDK batches. */
-export async function ingestRoutes(app: FastifyInstance, deps: Deps): Promise<void> {
+export async function ingestRoutes(app: FastifyInstance, deps: Deps, appState: AppStateCache): Promise<void> {
   const parseJson = app.getDefaultJsonParser('error', 'error');
   let inFlight = 0;
   // The clock correction last applied to each sending process. Duplicates are found by event ID and time, so a retried
@@ -113,7 +115,7 @@ export async function ingestRoutes(app: FastifyInstance, deps: Deps): Promise<vo
         const { envelope } = parsed;
         if (envelope.app.id !== auth.appId) return reply.code(403).send({ error: 'app_mismatch' });
 
-        const appRecord = await deps.store.apps.get(auth.appId);
+        const appRecord = await appState.app(auth.appId);
         if (envelope.mode === 'audit' && appRecord?.mode !== 'audit') {
           return reply.code(400).send({ error: 'audit_mode_disabled' });
         }
@@ -147,10 +149,16 @@ export async function ingestRoutes(app: FastifyInstance, deps: Deps): Promise<vo
           else items.push({ index, event: shift === 0 ? event : { ...event, ts } });
         });
 
-        const periods = await deps.store.salts.livePeriods(auth.appId, new Date());
+        const hashed = new Set<string>();
+        for (const { event } of items) {
+          const user = (event as { user?: unknown }).user;
+          const period = typeof user === 'string' ? parseUserHash(user)?.period : undefined;
+          if (period) hashed.add(period);
+        }
+        const periods = await appState.livePeriods(auth.appId, hashed);
         let audit: Audit | undefined;
         if (envelope.mode === 'audit' && deps.config.auditKey) {
-          const days = await deps.store.settings.get(auth.appId, 'audit_retention_days');
+          const days = await appState.auditRetentionDays(auth.appId);
           const auditDays = Math.min(90, Math.max(1, days ?? 30));
           // Audit rows only within audit retention (older partitions don't exist).
           audit = { cipher: auditCipher(deps.config.auditKey), oldestMs: now - (auditDays - 1) * 86_400_000 };

@@ -67,8 +67,9 @@ export interface MongoDBOptions {
     } | undefined;
     database?: string | undefined;
     discordPublicKey?: string | undefined;
+    rawRetentionDays?: number | undefined;
     settingsKey?: string | undefined;
-    uri: string;
+    uri: string | undefined;
 }
 
 // @public
@@ -123,6 +124,7 @@ export interface ShardlensOptions {
     exporters?: readonly ShardlensExporter[] | undefined;
     fetch?: typeof fetch | undefined;
     flushIntervalMs?: number | undefined;
+    gaugeIntervalMs?: number | undefined;
     isExpectedError?: ((error: unknown) => boolean) | undefined;
     logger?: Logger | undefined;
     maxBatchSize?: number | undefined;
