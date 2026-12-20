@@ -39,7 +39,7 @@ describe('job scheduler', () => {
     await jobs.stop();
   });
 
-  it('runs a job every 5 minutes when the election finished between two ticks', async () => {
+  it('runs a job as often as it is due when the election finished between two ticks', async () => {
     vi.useFakeTimers();
     let uniques = 0;
     const query = async (sql: string) => {
@@ -53,7 +53,8 @@ describe('job scheduler', () => {
     const jobs = startJobs(new PostgresStore({ query, connect } as unknown as Db), silent);
     await vi.advanceTimersByTimeAsync(21_000);
     expect(uniques).toBe(1);
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    // Due every 15 minutes: run at the fifteenth minute's tick, not left for the sixteenth.
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
     expect(uniques).toBe(2);
     await jobs.stop();
   });
