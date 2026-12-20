@@ -239,13 +239,15 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     warn('spool', "Shardlens: spool must be { dir: './shardlens-spool' }; events are kept in memory only.");
   }
 
-  const inBot = mongoDBSettings(options, warn);
-  const collector = inBot ? new MongoDBCollector(client, inBot, options.mode, options.logger ?? console) : undefined;
+  const mongodb = mongoDBSettings(options, warn);
+  const collector = mongodb
+    ? new MongoDBCollector(client, mongodb, options.mode, options.logger ?? console)
+    : undefined;
 
   // Core counts what it could not spool (`spool_full`) but can't see what the spool later evicts at its size cap.
   let spoolEvicted = 0;
   const transport = new ShardlensClient<EventInput>({
-    // In-bot, requests are answered in this process: the URL and key only pass core's checks, and the collector
+    // With MongoDB, requests are answered in this process: the URL and key only pass core's checks, and the collector
     // signs requests in with its own ingest key.
     endpoint: collector ? 'http://localhost' : options.endpoint,
     apiKey: collector ? 'slk_ingest_in_process' : options.apiKey,
