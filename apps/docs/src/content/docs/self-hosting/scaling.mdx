@@ -46,8 +46,8 @@ addresses.
 On [your bot's MongoDB](../mongodb/) the collector runs in every process of the bot, so it scales with the bot: each
 process stores its own events, and only the background jobs run in one process at a time. What limits it is the
 database. Atlas's free tier (512 MB, 100 operations a second) fits a bot with tens of thousands of commands a day;
-past that, move to a paid tier, keep single events for fewer days, or use the collector on PostgreSQL, which can also
-mirror to ClickHouse.
+past that, move to a paid tier, keep single events for [fewer days](../mongodb/#keep-fewer-days), or use the collector
+on PostgreSQL, which can also mirror to ClickHouse.
 
 ## PostgreSQL
 
@@ -56,8 +56,9 @@ minute, hour and day rollups, never from raw rows, so dashboards stay fast as da
 
 - Give PostgreSQL fast storage and enough memory for the current day's partitions.
 - Use a managed database with TLS for larger installs (`DATABASE_URL=postgres://…?sslmode=require`).
-- Lower raw retention (Settings → General, 7 to 90 days) if disk is the constraint. Aggregates are kept regardless:
-  minute rollups for 14 days, hourly ones for 13 months and daily ones for good.
+- Lower raw retention (Settings → General, or `SHARDLENS_RAW_RETENTION_DAYS`, 7 to 90 days) if disk is the
+  constraint. Aggregates are kept regardless: minute rollups for 14 days, hourly ones for 13 months and daily ones for
+  good.
 - Server history (joins, leaves and outages), shard state changes, entitlements, subscriptions and command permission
   changes are small and kept with no automatic expiry.
 

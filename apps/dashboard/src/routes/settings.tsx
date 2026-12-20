@@ -18,6 +18,7 @@ interface Settings {
   badges: string[];
   auditKeyConfigured: boolean;
   modeSetByEnvironment: boolean;
+  rawRetentionDaysSetByEnvironment: boolean;
 }
 
 const KEY_LABELS = { ingest: 'bot', read: 'scripts', activity: 'my dashboard' };
@@ -180,13 +181,22 @@ export function SettingsPage() {
       <PageHead title="Settings" />
       <div className="stack">
         <Panel title="General">
+          {s.rawRetentionDaysSetByEnvironment ? (
+            <p className="muted" id="raw-retention-source">
+              How long raw events are kept is set by <code>SHARDLENS_RAW_RETENTION_DAYS</code> on the collector, or by{' '}
+              <code>rawRetentionDays</code> in the bot's code. Change it there.
+            </p>
+          ) : null}
           <StatusMessage message={messageFor('general')} />
           <form
             className="filters"
             onSubmit={(e) => {
               e.preventDefault();
               const f = new FormData(e.currentTarget);
-              saveFrom('general', { timezone: String(f.get('timezone')), rawRetentionDays: Number(f.get('raw')) });
+              saveFrom('general', {
+                timezone: String(f.get('timezone')),
+                rawRetentionDays: s.rawRetentionDaysSetByEnvironment ? s.rawRetentionDays : Number(f.get('raw')),
+              });
             }}
           >
             <label>
@@ -199,7 +209,16 @@ export function SettingsPage() {
             </label>
             <label>
               Keep raw events (days)
-              <input name="raw" type="number" min={7} max={90} defaultValue={s.rawRetentionDays} className="narrow" />
+              <input
+                name="raw"
+                type="number"
+                min={7}
+                max={90}
+                defaultValue={s.rawRetentionDays}
+                className="narrow"
+                readOnly={s.rawRetentionDaysSetByEnvironment}
+                aria-describedby={s.rawRetentionDaysSetByEnvironment ? 'raw-retention-source' : undefined}
+              />
             </label>
             <button type="submit">Save</button>
           </form>

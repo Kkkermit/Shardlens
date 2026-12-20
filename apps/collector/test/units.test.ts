@@ -113,6 +113,20 @@ describe('loadConfig', () => {
       /SHARDLENS_ACTIVITY_KEY/,
     );
   });
+
+  it('takes the raw retention from the environment, 7 to 90 days, and leaves it to Settings when empty', () => {
+    expect(loadConfig(base).rawRetentionDays).toBeUndefined();
+    expect(loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '' }).rawRetentionDays).toBeUndefined();
+    expect(loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '14' }).rawRetentionDays).toBe(14);
+    expect(loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '7' }).rawRetentionDays).toBe(7);
+    expect(loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '90' }).rawRetentionDays).toBe(90);
+    for (const value of ['6', '91', '0', '-14', '14.5', 'two weeks']) {
+      expect(() => loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: value }), value).toThrow(
+        /SHARDLENS_RAW_RETENTION_DAYS/,
+      );
+    }
+    expect(() => loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '91' })).toThrow(/7 to 90 days/);
+  });
 });
 
 /** Read by `docker-compose.yml` and its ClickHouse override, not by the collector. */

@@ -69,8 +69,19 @@ export async function startCollector(
   if (config.ingestKey) await seedKey(store, config.appId, config.ingestKey, 'SHARDLENS_INGEST_KEY');
   if (config.readKey) await seedKey(store, config.appId, config.readKey, 'SHARDLENS_READ_KEY');
   if (config.activityKey) await seedKey(store, config.appId, config.activityKey, 'SHARDLENS_ACTIVITY_KEY');
-  if (config.mode && (await store.apps.setMode(config.appId, config.mode))) {
-    await store.adminAudit.record(config.appId, null, 'settings_update', { fields: ['mode'], by: 'environment' });
+  const fromEnvironment: string[] = [];
+  if (config.mode && (await store.apps.setMode(config.appId, config.mode))) fromEnvironment.push('mode');
+  if (
+    config.rawRetentionDays !== undefined &&
+    (await store.apps.setRawRetentionDays(config.appId, config.rawRetentionDays))
+  ) {
+    fromEnvironment.push('rawRetentionDays');
+  }
+  if (fromEnvironment.length > 0) {
+    await store.adminAudit.record(config.appId, null, 'settings_update', {
+      fields: fromEnvironment,
+      by: 'environment',
+    });
   }
   await store.prepare();
   const appRow = await store.apps.get(config.appId);
@@ -140,6 +151,8 @@ export async function startCollector(
         auditKey: config.auditKey !== undefined,
         mode: appRow?.mode,
         modeFrom: config.mode ? 'environment' : 'settings',
+        rawRetentionDays: appRow?.rawRetentionDays,
+        rawRetentionDaysFrom: config.rawRetentionDays === undefined ? 'settings' : 'environment',
         dashboard: config.dashboard,
         clickhouse: analytics !== undefined,
         sink: sink?.name ?? false,

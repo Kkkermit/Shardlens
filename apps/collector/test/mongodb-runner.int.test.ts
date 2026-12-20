@@ -132,6 +132,25 @@ describe('the MongoDB runner', () => {
     }
   });
 
+  it('keeps single events the number of days it is given, instead of Settings', async () => {
+    const appId = '1234567890123456781';
+    const { c } = (backing.store as MongoStore).mongo;
+    const days = async () => (await c.apps.findOne({ _id: appId }))?.rawRetentionDays;
+    await start({ appId });
+    expect(await days()).toBe(35);
+    const port = 19_000 + Math.floor(Math.random() * 1_000);
+    const collector = await start({ appId, rawRetentionDays: 14, dashboard: { port } });
+    expect(await days()).toBe(14);
+    expect(await c.adminAudit.find({ appId, action: 'settings_update' }).toArray()).toEqual([
+      expect.objectContaining({ details: { fields: ['rawRetentionDays'], by: 'environment' } }),
+    ]);
+
+    const signIn = await fetch(collector.signInLink() ?? '', { redirect: 'manual' });
+    const cookie = signIn.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const settings = await fetch(`http://localhost:${port}/v1/settings`, { headers: { cookie } });
+    expect(await settings.json()).toMatchObject({ rawRetentionDays: 14, rawRetentionDaysSetByEnvironment: true });
+  });
+
   it('refuses what it cannot use, before connecting', async () => {
     await expect(startMongoCollector({ uri: 'postgres://localhost/db', appId: APP_ID })).rejects.toThrow(
       'must start with mongodb://',
@@ -145,6 +164,11 @@ describe('the MongoDB runner', () => {
     await expect(startMongoCollector({ uri: backing.databaseUrl, appId: APP_ID, database: 'a.b' })).rejects.toThrow(
       'database must be a MongoDB database name',
     );
+    for (const rawRetentionDays of [6, 91, 14.5, Number.NaN]) {
+      await expect(startMongoCollector({ uri: backing.databaseUrl, appId: APP_ID, rawRetentionDays })).rejects.toThrow(
+        'rawRetentionDays must be a whole number of days from 7 to 90',
+      );
+    }
     const short = Buffer.alloc(16).toString('base64');
     await expect(
       startMongoCollector({ uri: backing.databaseUrl, appId: APP_ID, mode: 'audit', auditKey: short }),

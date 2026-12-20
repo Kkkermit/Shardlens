@@ -67,6 +67,7 @@ export interface MongoDBOptions {
     } | undefined;
     database?: string | undefined;
     discordPublicKey?: string | undefined;
+    rawRetentionDays?: number | undefined;
     settingsKey?: string | undefined;
     uri: string;
 }
