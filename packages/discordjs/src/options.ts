@@ -5,8 +5,11 @@ export type MetricGroup = 'interactions' | 'guilds' | 'rest' | 'gateway' | 'proc
 
 /** The `mongodb` option in full. */
 export interface MongoDBOptions {
-  /** Your MongoDB's connection string (`mongodb://` or `mongodb+srv://`): the `MONGODB_URI` your bot already uses. */
-  uri: string;
+  /**
+   * Your MongoDB's connection string (`mongodb://` or `mongodb+srv://`): the `MONGODB_URI` your bot already uses.
+   * Unset, as an environment variable that isn't, the SDK warns once and records nothing.
+   */
+  uri: string | undefined;
   /**
    * The database to keep Shardlens's collections in, when not the one the connection string names (or `shardlens`
    * when it names none): for a database user allowed into one database only. Pass the same to

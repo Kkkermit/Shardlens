@@ -42,8 +42,8 @@ import {
 } from './guilds.js';
 import { InteractionTracker } from './interactions.js';
 import { describeMessageCommand, type MessageCommandInfo, type MessageCommandRun } from './message-commands.js';
-import { MongoDBCollector } from './mongodb.js';
-import type { MetricGroup, MongoDBOptions, ShardlensOptions } from './options.js';
+import { type CheckedMongoDBOptions, MongoDBCollector } from './mongodb.js';
+import type { MetricGroup, ShardlensOptions } from './options.js';
 import { installRestHooks, type RestHooks } from './rest.js';
 import {
   appInfo,
@@ -202,7 +202,7 @@ function withoutUnconfigured(logger: Logger): Logger {
 function mongoDBSettings(
   options: ShardlensOptions,
   warn: (key: string, message: string) => void,
-): MongoDBOptions | undefined {
+): CheckedMongoDBOptions | undefined {
   if (!('mongodb' in options)) return undefined;
   const value = options.mongodb;
   const settings = typeof value === 'string' ? { uri: value } : value;

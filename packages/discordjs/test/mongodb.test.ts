@@ -2,8 +2,7 @@ import type { Logger } from '@shardlens/core';
 import { Client, GatewayIntentBits } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createShardlens } from '../src/index.js';
-import { type CollectorModule, MongoDBCollector } from '../src/mongodb.js';
-import type { MongoDBOptions } from '../src/options.js';
+import { type CheckedMongoDBOptions, type CollectorModule, MongoDBCollector } from '../src/mongodb.js';
 import { APP_ID, settle } from './helpers.js';
 
 type Started = Parameters<CollectorModule['startMongoCollector']>[0];
@@ -35,7 +34,7 @@ interface Bot {
 }
 const botClient = (): Bot => ({ application: null });
 const asClient = (bot: Bot) => bot as unknown as Client;
-const settings: MongoDBOptions = { uri: 'mongodb://localhost:27017/bot' };
+const settings: CheckedMongoDBOptions = { uri: 'mongodb://localhost:27017/bot' };
 const quiet: Logger = { warn: () => undefined };
 
 describe('the mongodb option', () => {

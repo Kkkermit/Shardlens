@@ -5,7 +5,7 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
 createShardlens(client, {
   mongodb: {
-    uri: process.env.MONGODB_URI!,
+    uri: process.env.MONGODB_URI,
     // Single events for 14 days instead of 35. Charts by hour and day are kept regardless.
     rawRetentionDays: 14,
   },
