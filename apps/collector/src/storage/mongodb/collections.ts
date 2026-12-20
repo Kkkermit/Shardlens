@@ -286,6 +286,11 @@ export interface DirtyBucketDoc {
   n: number;
 }
 
+/** A UTC day (its midnight) whose day rollups a rollup run left behind its hours, for a later run to recompute whole. */
+interface DayBehindDoc {
+  _id: Date;
+}
+
 export interface ShardEventDoc {
   _id: { appId: string; shard: number; ts: Date; state: string };
   closeCode?: number;
@@ -484,6 +489,7 @@ export interface Collections {
   rollup1h: Collection<RollupDoc>;
   rollup1d: Collection<RollupDoc>;
   dirtyBuckets: Collection<DirtyBucketDoc>;
+  daysBehind: Collection<DayBehindDoc>;
   shardEvents: Collection<ShardEventDoc>;
   entitlements: Collection<EntitlementDoc>;
   subscriptions: Collection<SubscriptionDoc>;
@@ -576,6 +582,7 @@ const LAYOUT: { [K in keyof Collections]: { name: string; indexes: IndexDescript
   rollup1h: { name: 'shardlens_rollup_1h', indexes: [{ key: { appId: 1, metric: 1, bucket: 1 } }] },
   rollup1d: { name: 'shardlens_rollup_1d', indexes: [{ key: { appId: 1, metric: 1, bucket: 1 } }] },
   dirtyBuckets: { name: 'shardlens_dirty_buckets', indexes: [{ key: { '_id.bucket': 1 } }] },
+  daysBehind: { name: 'shardlens_rollup_days_behind', indexes: [] },
   shardEvents: { name: 'shardlens_shard_events', indexes: [{ key: { '_id.appId': 1, '_id.ts': 1 } }] },
   entitlements: { name: 'shardlens_entitlements', indexes: [{ key: { appId: 1, ts: 1 } }] },
   subscriptions: { name: 'shardlens_subscriptions', indexes: [{ key: { appId: 1, ts: 1 } }] },

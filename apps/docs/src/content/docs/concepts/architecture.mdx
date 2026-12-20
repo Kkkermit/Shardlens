@@ -67,8 +67,9 @@ and interactions and server changes last. Every drop is counted and reported in 
   with zod and stores it. Retried batches are recognised by event ID and stored once.
 - **Webhook receiver** verifies Discord's Ed25519 signature, answers `204` immediately and processes afterwards.
 - **Background jobs** run on one collector at a time (on PostgreSQL an advisory lock elects the leader, on MongoDB a
-  lease): minute, hour and day rollups every minute, unique users per salt period every 15 minutes, salt creation and
-  destruction, partition creation and retention, alerts every minute and scheduled reports.
+  lease): minute and hour rollups every minute and today's day rollups every 15 minutes, unique users per salt period
+  every 15 minutes, salt creation and destruction, partition creation and retention, alerts every minute and
+  scheduled reports.
 - **Query API** answers typed queries. Each query kind maps to a fixed, parameterised SQL template, or to fixed
   aggregation pipelines on MongoDB; there is no free-form query and no grouping by user.
 - **Live API** streams live tiles over Server-Sent Events, shared across collectors through `LISTEN/NOTIFY` on
@@ -80,14 +81,17 @@ and interactions and server changes last. Every drop is counted and reported in 
 On PostgreSQL, raw events go into daily partitions that are dropped whole when they expire; on MongoDB, into one
 collection per kind of event, prefixed `shardlens_`, deleted by the daily job. Either way they are kept 35 days by
 default (7 to 90 in Settings). Charts read from rollups, all in UTC buckets. Every minute the job leader recomputes the last few minutes,
-and the minutes late events landed in, then the hours and days they belong to, writing only the counts that changed, so every chart is about a minute behind:
+and the minutes late events landed in, then the hours they belong to, writing only the counts that changed. Today's
+daily counts are carried up every 15 minutes, and at the first run after midnight, since only ranges longer than 13
+months and the weekly server cohorts read them; a day a run leaves behind is recorded in the database, so a later run
+catches it up even after a restart:
 
 | What                           | Source        | Kept      | Freshness      |
 | ------------------------------ | ------------- | --------- | -------------- |
 | Live tiles                     | Memory        | 15 minutes | 1–5 seconds   |
 | Minute charts                  | Minute rollup | 14 days   | About 1 minute |
 | Charts of ranges up to 13 months | Hour rollup | 13 months | About 1 minute |
-| Older ranges                   | Day rollup    | For good  | About 1 minute |
+| Older ranges                   | Day rollup    | For good  | Up to 15 minutes |
 | Unique users                   | Counts of hashed users | Counts for good, hashes until their salt is destroyed | About 15 minutes |
 | Command and server details, reliability | Raw rows | Raw retention | Immediate |
 

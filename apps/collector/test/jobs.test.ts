@@ -91,6 +91,45 @@ describe('job scheduler', () => {
     await stopped;
   });
 
+  it("refreshes day rollups on a leader's first run, every 15 minutes, on a UTC day's first run and after a failed one", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 20, 23, 40));
+    const clients: ReturnType<typeof fakeClient>[] = [];
+    const db = {
+      query: async () => ({ rows: [], rowCount: 0 }),
+      connect: async () => {
+        const c = fakeClient([{ ok: true }]);
+        clients.push(c);
+        return c.client;
+      },
+    } as unknown as Db;
+    const store = new PostgresStore(db);
+    const runs: { at: string; days: boolean | undefined }[] = [];
+    vi.spyOn(store.jobs, 'runRollups').mockImplementation(async (now = new Date(), opts) => {
+      const at = now.toISOString().slice(11, 19);
+      runs.push({ at, days: opts?.days });
+      if (at === '00:15:00') throw new Error('connection lost');
+      return { windows: 1, skipped: [] };
+    });
+    const jobs = startJobs(store, silent);
+    await vi.advanceTimersByTimeAsync(40 * 60_000);
+    // Leadership is lost, and taken again at the next attempt half a minute later.
+    clients[0]?.client.emit('error', new Error('Connection terminated unexpectedly'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await jobs.stop();
+
+    expect(runs).toHaveLength(43);
+    expect(runs.filter((r) => r.days).map((r) => r.at)).toEqual([
+      '23:40:00',
+      '23:55:00',
+      '00:00:00',
+      '00:15:00',
+      '00:16:00',
+      '00:20:30',
+    ]);
+    expect(runs.every((r) => typeof r.days === 'boolean')).toBe(true);
+  });
+
   it('keeps one connection, with one error listener, while another collector leads', async () => {
     vi.useFakeTimers();
     const clients: ReturnType<typeof fakeClient>[] = [];

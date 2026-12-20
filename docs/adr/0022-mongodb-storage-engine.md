@@ -58,7 +58,9 @@ for each dirty minute and written by a deterministic `_id`, replacing documents 
 recompute is idempotent and late events are handled the way PostgreSQL handles them. Most of each run's window is
 what the previous run wrote, so a recompute writes only the documents whose content changed, and carries only their
 groups up to hours and days; every group of a minute still marked by a run that stopped partway is carried up whole,
-so no hour or day is left behind its minutes. A run with no marked minute and no single event in its recent window
+so no hour or day is left behind its minutes. Today's day documents are the exception: they are carried up every 15
+minutes, and every day a run leaves behind is recorded until a later run recomputes it
+([0024](0024-day-rollups-every-15-minutes.md)). A run with no marked minute and no single event in its recent window
 stops after one aggregate that checks for both. Retention is the same daily job
 as on PostgreSQL, deleting by time with each app's settings as they stand; sessions and live-tile shares expire by TTL
 index. Indexes are created when their layout version changes, so a start costs one read.

@@ -182,10 +182,39 @@ export async function rawRetentionDays(db: Db): Promise<number> {
   return res.rows[0]?.days ?? 35;
 }
 
+/** The days in [from, to) (UTC midnights) less those in `except`, as runs of consecutive days. */
+function dayRanges(from: number, to: number, except: ReadonlySet<number>): [number, number][] {
+  const days: [number, number][] = [];
+  for (let day = from; day < to; day += DAY) if (!except.has(day)) days.push([day, day + DAY]);
+  return mergeWindows(days);
+}
+
+/**
+ * Recomputes the days in [from, to) for every group: from minute rows where minute rollups still exist, and straight
+ * from raw rows before that while they are retained.
+ */
+async function rollupDays(
+  db: Db,
+  from: number,
+  to: number,
+  now: Date,
+  rawDays: number,
+  skipped: Skipped | undefined,
+): Promise<void> {
+  const minuteFloor = minuteRollupFloor(now);
+  const rawFloor = floorTo(now.getTime(), DAY) - (rawDays - 1) * DAY;
+  if (to > minuteFloor) await cascade(db, 'day', new Date(Math.max(from, minuteFloor)), new Date(to), skipped);
+  if (from < minuteFloor && Math.min(to, minuteFloor) > rawFloor) {
+    const window = [new Date(Math.max(from, rawFloor)), new Date(Math.min(to, minuteFloor))] as const;
+    await rollupFromRaw(db, 'day', ...window, skipped);
+  }
+}
+
 /**
  * Recomputes rollups for [from, to): minute rows where minute rollups still exist (last 14 days), then each whole
  * hour and day either from those minutes or, for older periods, straight from raw rows while they are retained.
- * Periods older than raw retention are left alone, so a recompute never shrinks a rollup.
+ * Periods older than raw retention are left alone, so a recompute never shrinks a rollup. Days in `later` are left
+ * for the caller.
  */
 export async function backfillRollups(
   db: Db,
@@ -194,6 +223,7 @@ export async function backfillRollups(
   now = new Date(),
   rawDays?: number,
   skipped?: Skipped,
+  later: ReadonlySet<number> = new Set(),
 ): Promise<void> {
   const keepRaw = rawDays ?? (await rawRetentionDays(db));
   const minuteFloor = minuteRollupFloor(now);
@@ -210,19 +240,18 @@ export async function backfillRollups(
     const window = [new Date(Math.max(hourFrom, rawFloor)), new Date(Math.min(hourTo, minuteFloor))] as const;
     await rollupFromRaw(db, 'hour', ...window, skipped);
   }
-  const dayFrom = floorTo(start, DAY);
-  const dayTo = floorTo(end - 1, DAY) + DAY;
-  if (dayTo > minuteFloor) await cascade(db, 'day', new Date(Math.max(dayFrom, minuteFloor)), new Date(dayTo), skipped);
-  if (dayFrom < minuteFloor && Math.min(dayTo, minuteFloor) > rawFloor) {
-    const window = [new Date(Math.max(dayFrom, rawFloor)), new Date(Math.min(dayTo, minuteFloor))] as const;
-    await rollupFromRaw(db, 'day', ...window, skipped);
+  for (const [dayFrom, dayTo] of dayRanges(floorTo(start, DAY), floorTo(end - 1, DAY) + DAY, later)) {
+    await rollupDays(db, dayFrom, dayTo, now, keepRaw, skipped);
   }
 }
 
 /**
  * The every-minute rollup run: recent minutes plus minutes marked dirty by late events (merged into ranges and capped
- * per run), then the hours and days they belong to, so hourly and daily charts are at most a minute behind.
- * `since` is when the previous run started ({@link recentWindow}).
+ * per run), then the hours and days they belong to, so hourly charts are at most a minute behind. `since` is when the
+ * previous run started ({@link recentWindow}).
+ *
+ * With `days: false` a run records today in `rollup_days_behind` and leaves its daily rollups as they are. A run with
+ * `days` (the default) recomputes each recorded day whole once its own minutes are written, then forgets the day.
  *
  * Dirty marks are taken at the start: a late event committed while this run works marks its minute again for the
  * next run, instead of having its mark deleted by this one. Marks of a run that fails are put back.
@@ -230,8 +259,9 @@ export async function backfillRollups(
 export async function runRollups(
   db: Db,
   now = new Date(),
-  opts: { since?: Date | undefined } = {},
+  opts: { since?: Date | undefined; days?: boolean | undefined } = {},
 ): Promise<{ windows: number; skipped: string[] }> {
+  const refresh = opts.days ?? true;
   const { from: recentFrom, end } = recentWindow(now, opts.since);
   const claimed = await db.query<{ app_id: string; bucket: Date }>(
     `DELETE FROM dirty_buckets WHERE bucket IN (
@@ -248,7 +278,28 @@ export async function runRollups(
   const skipped: string[] = [];
   try {
     const rawDays = await rawRetentionDays(db);
-    for (const [from, to] of windows) await backfillRollups(db, new Date(from), new Date(to), now, rawDays, skipped);
+    const today = floorTo(now.getTime(), DAY);
+    let behind: number[] = [];
+    if (refresh) {
+      const res = await db.query<{ day: Date }>('SELECT day FROM rollup_days_behind');
+      behind = res.rows.map((r) => r.day.getTime());
+    } else {
+      // Recorded first, so a run that fails partway has left nothing behind unrecorded.
+      await db.query('INSERT INTO rollup_days_behind (day) VALUES ($1) ON CONFLICT DO NOTHING', [new Date(today)]);
+    }
+    // Those it refreshes are recomputed whole after the windows, once their minutes are written.
+    const later = new Set(refresh ? behind : [today]);
+    for (const [from, to] of windows) {
+      await backfillRollups(db, new Date(from), new Date(to), now, rawDays, skipped, later);
+    }
+    if (behind.length > 0) {
+      for (const [from, to] of mergeWindows(behind.map((d): [number, number] => [d, d + DAY]))) {
+        await rollupDays(db, from, to, now, rawDays, skipped);
+      }
+      await db.query('DELETE FROM rollup_days_behind WHERE day = ANY($1::timestamptz[])', [
+        behind.map((d) => new Date(d)),
+      ]);
+    }
   } catch (error) {
     if (claimed.rows.length > 0) {
       await db

@@ -5,6 +5,12 @@ import { runReports } from './reports.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+/**
+ * How often a rollup run carries today's figures up to the day rollups. They are rewritten nearly every minute
+ * otherwise, and read only by ranges longer than 13 months and the weekly server cohorts.
+ */
+const DAYS_EVERY = 15 * MINUTE;
 
 interface JobLogger {
   info(obj: object, msg?: string): void;
@@ -38,6 +44,8 @@ export function startJobs(
   /** Jobs queued or running. A tick skips them, so a run that takes longer than a minute never builds a backlog. */
   const pending = new Set<string>();
   let lastRollups: Date | undefined;
+  /** When the last rollup run that refreshed days started, since this collector became leader. */
+  let lastDays: number | undefined;
 
   const serial = (name: string, fn: () => Promise<unknown>) => {
     if (pending.has(name)) return running;
@@ -68,8 +76,15 @@ export function startJobs(
 
   const rollups = async () => {
     const started = new Date(store.now());
-    const { skipped } = await store.jobs.runRollups(started, { since: lastRollups });
+    // Also a leader's first run, and the first of a UTC day, so yesterday's figures are final as soon as it ends. Within
+    // half a tick of the interval counts, as for `due`.
+    const days =
+      lastDays === undefined ||
+      started.getTime() - lastDays >= DAYS_EVERY - MINUTE / 2 ||
+      Math.floor(started.getTime() / DAY) !== Math.floor(lastDays / DAY);
+    const { skipped } = await store.jobs.runRollups(started, { since: lastRollups, days });
     lastRollups = started;
+    if (days) lastDays = started.getTime();
     if (skipped.length > 0)
       log.error({ job: 'rollups', skipped }, 'rows the database could not aggregate were skipped');
   };
@@ -100,6 +115,7 @@ export function startJobs(
       });
       if (won && !stopped) {
         leader = true;
+        lastDays = undefined;
         log.info({}, 'this collector is now the job leader');
         tick();
       }

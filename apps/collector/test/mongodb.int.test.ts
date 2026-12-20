@@ -855,6 +855,56 @@ describe('MongoStore', () => {
       },
     );
 
+    it('records the day a run without days left behind on the next run, when it stopped before recording it', async () => {
+      const ts = Date.now() - 30_000;
+      await write([interaction(user(1), { command: 'unrecorded', ts })]);
+      const days = m.c.daysBehind;
+      const updateOne = days.updateOne.bind(days);
+      days.updateOne = (async () => {
+        throw new Error('connection lost');
+      }) as typeof days.updateOne;
+      try {
+        await expect(store.jobs.runRollups(new Date(), { days: false })).rejects.toThrow('connection lost');
+      } finally {
+        days.updateOne = updateOne;
+      }
+      const filter = { metric: 'interactions', 'dims.command': 'unrecorded' };
+      expect(await rollup('1h', filter)).toHaveLength(1);
+      expect(await rollup('1d', filter)).toHaveLength(0);
+      expect(await days.countDocuments()).toBe(0);
+      // Its marks are still there: the next run carries the minutes' groups up to their hours, unchanged, and records
+      // the day it leaves behind.
+      await store.jobs.runRollups(new Date(), { days: false });
+      expect(await days.countDocuments()).toBe(1);
+      expect(await rollup('1d', filter)).toHaveLength(0);
+      await store.jobs.runRollups(new Date());
+      expect((await rollup('1d', filter))[0]?.count).toBe(1);
+      expect(await days.countDocuments()).toBe(0);
+      expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
+    });
+
+    it('keeps the days a run with days was refreshing when it fails, for the next one', async () => {
+      const ts = Date.now() - 30_000;
+      await write([interaction(user(1), { command: 'refresh_failed', ts })]);
+      await store.jobs.runRollups(new Date(), { days: false });
+      const target = m.c.rollup1d;
+      const bulkWrite = target.bulkWrite.bind(target);
+      target.bulkWrite = (async () => {
+        throw new Error('connection lost');
+      }) as typeof target.bulkWrite;
+      try {
+        await expect(store.jobs.runRollups(new Date())).rejects.toThrow('connection lost');
+      } finally {
+        target.bulkWrite = bulkWrite;
+      }
+      const filter = { metric: 'interactions', 'dims.command': 'refresh_failed' };
+      expect(await rollup('1d', filter)).toHaveLength(0);
+      expect(await m.c.daysBehind.countDocuments()).toBe(1);
+      await store.jobs.runRollups(new Date());
+      expect((await rollup('1d', filter))[0]?.count).toBe(1);
+      expect(await m.c.daysBehind.countDocuments()).toBe(0);
+    });
+
     it('carries every other group up when the hour or day of one overflows', async () => {
       const at = minuteOf(Date.now());
       for (const ts of [at - 2 * MINUTE, at - MINUTE]) {
@@ -1309,6 +1359,37 @@ describe('MongoStore', () => {
       expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
     });
 
+    it('runs a busy minute without days, and one that catches days up, in a few dozen commands', async () => {
+      /** The writes a run sends to record the days it leaves behind. */
+      const records = (run: CommandStartedEvent[]) =>
+        run.filter((e) => e.commandName === 'update' && e.command.update === 'shardlens_rollup_days_behind').length;
+      await write(flush(50));
+      const without = await commands((s) => s.jobs.runRollups(new Date(), { days: false }));
+      expect(without.length).toBeLessThanOrEqual(30);
+      expect(records(without)).toBe(1);
+      // The run reads the days already recorded with its first check, and records today once.
+      await write(flush(50));
+      expect(records(await commands((s) => s.jobs.runRollups(new Date(), { days: false })))).toBe(0);
+      await write(flush(50));
+      expect((await sent((s) => s.jobs.runRollups(new Date()))).length).toBeLessThanOrEqual(30);
+      expect(await m.c.daysBehind.countDocuments()).toBe(0);
+    });
+
+    it('sends two commands and writes nothing on a quiet run without days, with a day left behind', async () => {
+      await write(flush(5));
+      await store.jobs.runRollups(new Date(), { days: false });
+      expect(await m.c.daysBehind.countDocuments()).toBe(1);
+      const later = Date.now() + 10 * MINUTE;
+      const quiet = (at: number, days: boolean) => (s: Store) =>
+        s.jobs.runRollups(new Date(at), { since: new Date(at - MINUTE), days });
+      expect(await sent(quiet(later, false))).toEqual(['find', 'aggregate']);
+      expect(await rollupWrites(quiet(later + MINUTE, false))).toEqual({ '1m': 0, '1h': 0, '1d': 0 });
+      // The next run with days catches the day up and forgets it, and the bot is quiet again.
+      await store.jobs.runRollups(new Date(later + 2 * MINUTE), { since: new Date(later + MINUTE) });
+      expect(await m.c.daysBehind.countDocuments()).toBe(0);
+      expect(await sent(quiet(later + 3 * MINUTE, true))).toEqual(['find', 'aggregate']);
+    });
+
     it('rewrites no rollup when nothing changed, and only the minute, hour and day of a new event', async () => {
       await write(flush(50));
       await store.jobs.runRollups(new Date());
@@ -1320,6 +1401,15 @@ describe('MongoStore', () => {
       const late = Date.now() - 30 * MINUTE;
       await write([{ id: uuidv7(late), ts: late, type: 'custom', name: 'ticket_opened', props: {}, user: user(2) }]);
       expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 1, '1h': 1, '1d': 1 });
+    });
+
+    it('writes no day document in a run without days, and only the changed one in the next run with days', async () => {
+      await write(flush(50));
+      await store.jobs.runRollups(new Date());
+      await write([{ id: uuidv7(), ts: Date.now(), type: 'custom', name: 'ticket_opened', props: {}, user: user(1) }]);
+      const without = (s: Store) => s.jobs.runRollups(new Date(), { days: false });
+      expect(await rollupWrites(without)).toEqual({ '1m': 1, '1h': 1, '1d': 0 });
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 0, '1h': 0, '1d': 1 });
     });
   });
 });

@@ -1,5 +1,5 @@
 import { BUCKETS } from '@shardlens/core';
-import { type AnyBulkWriteOperation, Binary, type Collection } from 'mongodb';
+import { type AnyBulkWriteOperation, Binary, type Collection, type Filter } from 'mongodb';
 import { MAX_DIRTY_SPAN_MS, mergeWindows, minuteRollupFloor, recentWindow } from '../rollup-windows.js';
 import { type DirtyBucketDoc, dimsKey, type RollupDoc, rollupId } from './collections.js';
 import type { Mongo } from './connect.js';
@@ -21,6 +21,11 @@ import { type Grain, ROLLUP_SOURCES, type SourceRow, sumHistograms } from './rol
  * carrying them up, since the next run finds those minutes as they should be. A run's minutes stay marked until it
  * finishes (`DirtyBucketDoc`), so the next run carries every group of a minute that was marked when it started up to
  * its hour and day, changed or not. A backfill, which nothing marks, carries up every group it covers.
+ *
+ * Today's day documents would be rewritten nearly every minute and are read almost never, so the scheduler has most
+ * runs leave them behind their hours (`days: false`). Such a run records the day (`shardlens_rollup_days_behind`)
+ * before its marks go, and the next run that refreshes days recomputes every group of each recorded day from its
+ * hours, then forgets it: what was left behind is caught up however many runs, processes or days later that is.
  */
 
 const MINUTE = 60_000;
@@ -59,6 +64,10 @@ interface Touched {
   readonly recheck: readonly Key[];
 }
 const NOTHING: Touched = { written: [], recheck: [] };
+
+/** What a recompute carries up to days of the hours it touched: all of them, unless the run leaves some days behind. */
+type ToDays = (hours: Touched) => Promise<Touched>;
+const ALL_DAYS: ToDays = async (hours) => hours;
 
 /** Whether a minute's groups are carried up whether or not they changed, by its start in epoch ms. */
 type Recheck = (minute: number) => boolean;
@@ -239,9 +248,77 @@ async function rollupFromRaw(
 }
 
 /**
+ * Recomputes the `grain` documents of the groups `match` reads from the grain below (minutes into hours, hours into
+ * days) and `wanted` keeps: replaced when that differs from what is stored (`stored` finds them), deleted when the
+ * finer grain holds nothing. A group whose figures overflow is left as it is. Returns what it wrote or deleted, and
+ * whether a group overflowed.
+ */
+async function regroup(
+  m: Mongo,
+  grain: 'hour' | 'day',
+  match: Filter<RollupDoc>,
+  wanted: (k: Key) => boolean,
+  stored: Filter<RollupDoc>,
+): Promise<{ written: Key[]; overflowed: boolean }> {
+  const source = grain === 'hour' ? m.c.rollup1m : m.c.rollup1h;
+  const rows = await source
+    .aggregate<{
+      _id: { a: string; m: string; k: string; t: Date };
+      dims: RollupDoc['dims'];
+      count: number;
+      sum: number;
+      min: number | null;
+      max: number | null;
+      hist: number[] | null;
+    }>([
+      { $match: match },
+      {
+        $group: {
+          _id: { a: '$appId', m: '$metric', k: '$dimsKey', t: { $dateTrunc: { date: '$bucket', unit: grain } } },
+          dims: { $first: '$dims' },
+          count: { $sum: '$count' },
+          sum: { $sum: '$sum' },
+          min: { $min: '$min' },
+          max: { $max: '$max' },
+          hists: { $push: '$hist' },
+        },
+      },
+      { $project: { dims: 1, count: 1, sum: 1, min: 1, max: 1, hist: sumHistograms('$hists') } },
+    ])
+    .toArray();
+  const recomputed = new Map<string, RollupDoc>();
+  for (const r of rows) {
+    const k = { appId: r._id.a, metric: r._id.m, dimsKey: r._id.k, bucket: r._id.t.getTime() };
+    if (wanted(k)) recomputed.set(keyString(k), rollupDoc(r._id.a, r._id.m, r._id.t, r.dims, r));
+  }
+  const into = grainCollection(m, grain);
+  const was = new Map<string, RollupDoc>();
+  for await (const doc of into.find(stored)) was.set(keyString(keyOf(doc)), doc);
+  const written: Key[] = [];
+  const ops: AnyBulkWriteOperation<RollupDoc>[] = [];
+  let overflowed = false;
+  for (const key of new Set([...recomputed.keys(), ...was.keys()])) {
+    const doc = recomputed.get(key);
+    const old = was.get(key);
+    if (doc && !finite(doc)) {
+      overflowed = true;
+    } else if (doc && !same(old, doc)) {
+      written.push(keyOf(doc));
+      ops.push({ replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } });
+    } else if (!doc && old) {
+      written.push(keyOf(old));
+      ops.push({ deleteOne: { filter: { _id: old._id } } });
+    }
+  }
+  if (ops.length > 0) await into.bulkWrite(ops, { ordered: false });
+  return { written, overflowed };
+}
+
+const carried = (grain: 'hour' | 'day') => (grain === 'hour' ? 'minutes into hours' : 'hours into days');
+
+/**
  * Recomputes the hours (from minutes) or days (from hours) holding the touched documents, for the touched groups
- * only: replaced from what the finer grain now holds when that differs from what is stored, or deleted when it holds
- * nothing. Buckets before `floor` are left alone (they are recomputed from single events). A group whose figures
+ * only. Buckets before `floor` are left alone (they are recomputed from single events). A group whose figures
  * overflow is skipped and listed, and the rest written. Returns what the next cascade carries up.
  */
 async function cascade(
@@ -267,66 +344,19 @@ async function cascade(
   const keys = [...touched.values()];
   const from = Math.min(...keys.map((k) => k.bucket));
   const to = Math.max(...keys.map((k) => k.bucket)) + step;
-  const source = grain === 'hour' ? m.c.rollup1m : m.c.rollup1h;
-  const rows = await source
-    .aggregate<{
-      _id: { a: string; m: string; k: string; t: Date };
-      dims: RollupDoc['dims'];
-      count: number;
-      sum: number;
-      min: number | null;
-      max: number | null;
-      hist: number[] | null;
-    }>([
-      {
-        $match: {
-          appId: { $in: [...new Set(keys.map((k) => k.appId))] },
-          metric: { $in: [...new Set(keys.map((k) => k.metric))] },
-          dimsKey: { $in: [...new Set(keys.map((k) => k.dimsKey))] },
-          bucket: { $gte: new Date(from), $lt: new Date(to) },
-        },
-      },
-      {
-        $group: {
-          _id: { a: '$appId', m: '$metric', k: '$dimsKey', t: { $dateTrunc: { date: '$bucket', unit: grain } } },
-          dims: { $first: '$dims' },
-          count: { $sum: '$count' },
-          sum: { $sum: '$sum' },
-          min: { $min: '$min' },
-          max: { $max: '$max' },
-          hists: { $push: '$hist' },
-        },
-      },
-      { $project: { dims: 1, count: 1, sum: 1, min: 1, max: 1, hist: sumHistograms('$hists') } },
-    ])
-    .toArray();
-  const recomputed = new Map<string, RollupDoc>();
-  for (const r of rows) {
-    const key = keyString({ appId: r._id.a, metric: r._id.m, dimsKey: r._id.k, bucket: r._id.t.getTime() });
-    if (touched.has(key)) recomputed.set(key, rollupDoc(r._id.a, r._id.m, r._id.t, r.dims, r));
-  }
-  const into = grainCollection(m, grain);
-  const ids = keys.map((k) => rollupId(k.appId, k.metric, new Date(k.bucket), k.dimsKey));
-  const stored = new Map<string, RollupDoc>();
-  for await (const doc of into.find({ _id: { $in: ids } })) stored.set(keyString(keyOf(doc)), doc);
-  const written: Key[] = [];
-  const ops: AnyBulkWriteOperation<RollupDoc>[] = [];
-  let overflowed = false;
-  for (const [key, k] of touched) {
-    const doc = recomputed.get(key);
-    const was = stored.get(key);
-    if (doc && !finite(doc)) {
-      overflowed = true;
-    } else if (doc && !same(was, doc)) {
-      written.push(k);
-      ops.push({ replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true } });
-    } else if (!doc && was) {
-      written.push(k);
-      ops.push({ deleteOne: { filter: { _id: was._id } } });
-    }
-  }
-  if (overflowed) skipped.push(`${grain === 'hour' ? 'minutes into hours' : 'hours into days'} ${span(from, to)}`);
-  if (ops.length > 0) await into.bulkWrite(ops, { ordered: false });
+  const { written, overflowed } = await regroup(
+    m,
+    grain,
+    {
+      appId: { $in: [...new Set(keys.map((k) => k.appId))] },
+      metric: { $in: [...new Set(keys.map((k) => k.metric))] },
+      dimsKey: { $in: [...new Set(keys.map((k) => k.dimsKey))] },
+      bucket: { $gte: new Date(from), $lt: new Date(to) },
+    },
+    (k) => touched.has(keyString(k)),
+    { _id: { $in: keys.map((k) => rollupId(k.appId, k.metric, new Date(k.bucket), k.dimsKey)) } },
+  );
+  if (overflowed) skipped.push(`${carried(grain)} ${span(from, to)}`);
   return { written, recheck: [...recheck.values()] };
 }
 
@@ -359,6 +389,7 @@ async function recompute(
   apps: readonly AppRetention[],
   skipped: Skipped,
   recheck: Recheck,
+  toDays: ToDays = ALL_DAYS,
 ): Promise<void> {
   const minuteFloor = minuteRollupFloor(now);
   if (to > minuteFloor) {
@@ -367,7 +398,7 @@ async function recompute(
         const hi = Math.min(to, lo + CHUNK_MS.minute);
         const minutes = await rollupFromRaw(m, 'minute', ids, new Date(lo), new Date(hi), skipped, recheck);
         const hours = await cascade(m, 'hour', minutes, minuteFloor, skipped);
-        await cascade(m, 'day', hours, minuteFloor, skipped);
+        await cascade(m, 'day', await toDays(hours), minuteFloor, skipped);
       }
     }
   }
@@ -393,51 +424,89 @@ export async function backfillRollups(m: Mongo, from: Date, to: Date, now = new 
 }
 
 /**
- * Whether a run has anything to do: a minute marked before `end`, or a single event that a source rolls up in
- * [from, end). One round trip however many sources, each stopping at its first match on an index, so a run while the
- * bot is quiet costs next to nothing.
+ * Recomputes every group of these days (UTC midnights): from hours from the minute-rollup floor on, and from single
+ * events before it while those are kept.
  */
-async function anythingToDo(m: Mongo, apps: string[], from: Date, end: Date): Promise<boolean> {
-  const found = await m.c.dirtyBuckets
-    .aggregate([
-      { $match: { '_id.bucket': { $lt: end } } },
-      { $limit: 1 },
-      ...ROLLUP_SOURCES.map((source) => ({
-        $unionWith: {
-          coll: source.from(m.c).collectionName,
-          pipeline: [{ $match: source.match(apps, from, end) }, { $limit: 1 }],
-        },
-      })),
-      { $limit: 1 },
-      { $project: { _id: 1 } },
-    ])
-    .toArray();
-  return found.length > 0;
+async function refreshDays(
+  m: Mongo,
+  days: readonly number[],
+  now: Date,
+  apps: readonly AppRetention[],
+  skipped: Skipped,
+): Promise<void> {
+  const minuteFloor = minuteRollupFloor(now);
+  const recent = days.filter((d) => d >= minuteFloor);
+  if (recent.length > 0) {
+    const appIds = apps.map((a) => a.appId);
+    const ranges = mergeWindows(recent.map((d): [number, number] => [d, d + DAY]));
+    const { overflowed } = await regroup(
+      m,
+      'day',
+      {
+        appId: { $in: appIds },
+        $or: ranges.map(([lo, hi]) => ({ bucket: { $gte: new Date(lo), $lt: new Date(hi) } })),
+      },
+      () => true,
+      { appId: { $in: appIds }, bucket: { $in: recent.map((d) => new Date(d)) } },
+    );
+    if (overflowed) skipped.push(`${carried('day')} ${span(Math.min(...recent), Math.max(...recent) + DAY)}`);
+  }
+  for (const day of days) {
+    if (day >= minuteFloor) continue;
+    for (const [start, ids] of byStart(apps, day)) {
+      if (start < day + DAY) await rollupFromRaw(m, 'day', ids, new Date(start), new Date(day + DAY), skipped);
+    }
+  }
 }
 
 /**
- * The every-minute rollup run: recent minutes plus minutes marked dirty by late events (merged into ranges and capped
- * per run), then the hours and days they belong to, so hourly and daily charts are at most a minute behind.
- * `since` is when the previous run started ({@link recentWindow}).
+ * What a run has to do: `work` when a minute is marked before `end` or a source has a single event to roll up in
+ * [from, end), and the days left behind their hours. One round trip however many sources, each stopping at its first
+ * match on an index, so a run while the bot is quiet costs next to nothing.
+ */
+async function toDo(m: Mongo, apps: string[], from: Date, end: Date): Promise<{ work: boolean; behind: number[] }> {
+  const found = await m.c.daysBehind
+    .aggregate<{ _id: Date } | { work: true }>([
+      {
+        $unionWith: {
+          coll: m.c.dirtyBuckets.collectionName,
+          pipeline: [
+            { $match: { '_id.bucket': { $lt: end } } },
+            { $limit: 1 },
+            ...ROLLUP_SOURCES.map((source) => ({
+              $unionWith: {
+                coll: source.from(m.c).collectionName,
+                pipeline: [{ $match: source.match(apps, from, end) }, { $limit: 1 }],
+              },
+            })),
+            { $limit: 1 },
+            { $project: { _id: 0, work: { $literal: true } } },
+          ],
+        },
+      },
+    ])
+    .toArray();
+  const behind = found.flatMap((d) => ('_id' in d ? [d._id.getTime()] : []));
+  return { work: behind.length < found.length, behind };
+}
+
+/**
+ * Recomputes the recent minutes and the marked ones, and carries them up. Returns how many windows that took.
  *
  * Marks stay until the run that recomputed their minutes finishes, and the run marks its own recent minutes too: a run
  * that fails or dies leaves them for the next, which carries every group of those minutes up to its hour and day. A
  * mark raised again by a late event while the run works (`n`) stays.
- *
- * With nothing marked and no single event in the recent window, a run reads and writes nothing more: the minutes it
- * would recompute are as the previous runs left them. Only erasure deletes single events that recent, and counts
- * already rolled up may keep an erased user's events (ADR 0011).
  */
-export async function runRollups(
+async function recomputeMinutes(
   m: Mongo,
-  now = new Date(),
-  opts: { since?: Date | undefined } = {},
-): Promise<{ windows: number; skipped: string[] }> {
+  now: Date,
+  apps: readonly AppRetention[],
+  recentFrom: number,
+  end: number,
+  skipped: Skipped,
+  toDays: ToDays,
+): Promise<number> {
   const { c } = m;
-  const { from: recentFrom, end } = recentWindow(now, opts.since);
-  const apps = await appRetention(m, now);
-  const appIds = apps.map((a) => a.appId);
-  if (!(await anythingToDo(m, appIds, new Date(recentFrom), new Date(end)))) return { windows: 0, skipped: [] };
   // The oldest marked minutes first, as many as one run takes, whichever apps marked them (a minute has a mark per
   // app and one of a run's). Those of the recent window are read before this run marks its own: a mark there now is a
   // late event's, or a run's that didn't finish. A backlog bigger than a run takes leaves them out of the first read.
@@ -468,8 +537,7 @@ export async function runRollups(
 
   // Newest first: what the dashboard shows now doesn't wait behind old history.
   const windows = mergeWindows([[recentFrom, end], ...buckets.map((b): [number, number] => [b, b + MINUTE])]).reverse();
-  const skipped: Skipped = [];
-  for (const [from, to] of windows) await recompute(m, from, to, now, apps, skipped, (b) => recheck.has(b));
+  for (const [from, to] of windows) await recompute(m, from, to, now, apps, skipped, (b) => recheck.has(b), toDays);
 
   await c.dirtyBuckets.bulkWrite(
     [
@@ -478,5 +546,58 @@ export async function runRollups(
     ],
     { ordered: false },
   );
-  return { windows: windows.length, skipped };
+  return windows.length;
+}
+
+/**
+ * The every-minute rollup run: recent minutes plus minutes marked dirty by late events (merged into ranges and capped
+ * per run), then the hours and days they belong to, so hourly charts are at most a minute behind. `since` is when the
+ * previous run started ({@link recentWindow}).
+ *
+ * With `days: false` a run carries nothing up to today's day documents, and records the day when it leaves any of them
+ * behind. A run with `days` (the default) recomputes every group of each recorded day once its own hours are written,
+ * then forgets the day.
+ *
+ * With nothing marked, no single event in the recent window and no day to refresh, a run reads and writes nothing
+ * more: the minutes it would recompute are as the previous runs left them. Only erasure deletes single events that
+ * recent, and counts already rolled up may keep an erased user's events (ADR 0011).
+ */
+export async function runRollups(
+  m: Mongo,
+  now = new Date(),
+  opts: { since?: Date | undefined; days?: boolean | undefined } = {},
+): Promise<{ windows: number; skipped: string[] }> {
+  const refresh = opts.days ?? true;
+  const { from: recentFrom, end } = recentWindow(now, opts.since);
+  const apps = await appRetention(m, now);
+  const { work, behind } = await toDo(
+    m,
+    apps.map((a) => a.appId),
+    new Date(recentFrom),
+    new Date(end),
+  );
+  const skipped: Skipped = [];
+  let windows = 0;
+  if (work) {
+    // Days whose hours this run carries up no further: today, when it leaves days for later, or those it refreshes
+    // whole once its hours are written.
+    const later = new Set(refresh ? behind : [floorTo(now.getTime(), DAY)]);
+    const recorded = new Set(behind);
+    const toDays: ToDays = async (hours) => {
+      const carries = (k: Key) => !later.has(floorTo(k.bucket, DAY));
+      for (const k of [...hours.written, ...hours.recheck]) {
+        const day = floorTo(k.bucket, DAY);
+        if (carries(k) || recorded.has(day)) continue;
+        await m.c.daysBehind.updateOne({ _id: new Date(day) }, { $setOnInsert: {} }, { upsert: true });
+        recorded.add(day);
+      }
+      return { written: hours.written.filter(carries), recheck: hours.recheck.filter(carries) };
+    };
+    windows = await recomputeMinutes(m, now, apps, recentFrom, end, skipped, toDays);
+  }
+  if (refresh && behind.length > 0) {
+    await refreshDays(m, behind, now, apps, skipped);
+    await m.c.daysBehind.deleteMany({ _id: { $in: behind.map((d) => new Date(d)) } });
+  }
+  return { windows, skipped };
 }
