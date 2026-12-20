@@ -29,6 +29,16 @@ describe('ServerActivity', () => {
     expect(due).toHaveLength(2);
   });
 
+  it('writes a run older than any it wrote for a server, as a batch sent again late carries', () => {
+    // The first command time decides whether a server counts as activated within a day of adding the bot.
+    const activity = new ServerActivity();
+    activity.written(APP_ID, [run('1', NOW), run('1', NOW + 2 * MINUTE)]);
+    expect(activity.due(APP_ID, [run('1', NOW - 30 * MINUTE)])).toHaveLength(1);
+    expect(activity.due(APP_ID, [run('1', NOW + MINUTE)])).toEqual([]);
+    activity.written(APP_ID, [run('1', NOW - 30 * MINUTE)]);
+    expect(activity.due(APP_ID, [run('1', NOW - 10 * MINUTE)])).toEqual([]);
+  });
+
   it('writes again a server whose write never happened', () => {
     const activity = new ServerActivity();
     expect(activity.due(APP_ID, [run('1', NOW)])).toHaveLength(1);

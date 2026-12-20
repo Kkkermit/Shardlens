@@ -22,9 +22,13 @@ export async function startCollector(
   config: Config,
   store: Store,
   migrationsApplied: readonly string[],
-  opts: { signInLinks?: SignInLinks | undefined } = {},
+  opts: {
+    signInLinks?: SignInLinks | undefined;
+    /** Stores more keys, such as those generated for the app on MongoDB. */
+    seedKeys?: (() => Promise<void>) | undefined;
+  } = {},
 ): Promise<RunningCollector> {
-  const prepared = await prepareCollector(config, store);
+  const prepared = await prepareCollector(config, store, { seedKeys: opts.seedKeys });
   let server: FastifyInstance | undefined;
   let stopped: Promise<void> | undefined;
   const stop = () => {

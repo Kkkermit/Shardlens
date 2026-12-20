@@ -57,15 +57,27 @@ interface PreparedCollector {
 }
 
 /**
- * What every collector does after migrations, whether or not it serves HTTP: registers the app and its configured
- * keys, applies the settings its configuration sets, makes sure partitions and salts exist, and starts live updates.
- * The standalone collector, embedded mode and the in-bot MongoDB runner all start this way (ADR 0025).
+ * What every collector does after migrations, whether or not it serves HTTP: registers the app, makes sure partitions
+ * or indexes exist, stores its configured keys (and `seedKeys`'s), applies the settings its configuration sets, makes
+ * sure salts exist, and starts live updates. The standalone collector, embedded mode and the in-bot MongoDB runner all
+ * start this way (ADR 0025).
  */
-export async function prepareCollector(config: Config, store: Store): Promise<PreparedCollector> {
+export async function prepareCollector(
+  config: Config,
+  store: Store,
+  opts: {
+    /** Stores more keys, such as those generated for the app on MongoDB. */
+    seedKeys?: (() => Promise<void>) | undefined;
+  } = {},
+): Promise<PreparedCollector> {
   await store.apps.register(config.appId);
+  // Before any key: on MongoDB only the unique index on a key's hash stops processes that start together from
+  // storing the same key twice, and the index can't be built over the copies afterwards.
+  await store.prepare();
   if (config.ingestKey) await seedKey(store, config.appId, config.ingestKey, 'SHARDLENS_INGEST_KEY');
   if (config.readKey) await seedKey(store, config.appId, config.readKey, 'SHARDLENS_READ_KEY');
   if (config.activityKey) await seedKey(store, config.appId, config.activityKey, 'SHARDLENS_ACTIVITY_KEY');
+  await opts.seedKeys?.();
   const fromEnvironment: string[] = [];
   if (config.mode && (await store.apps.setMode(config.appId, config.mode))) fromEnvironment.push('mode');
   if (
@@ -80,7 +92,6 @@ export async function prepareCollector(config: Config, store: Store): Promise<Pr
       by: 'environment',
     });
   }
-  await store.prepare();
   const appRow = await store.apps.get(config.appId);
   await activeSalts(store, config.appId, appRow?.saltPeriod ?? 'month');
 

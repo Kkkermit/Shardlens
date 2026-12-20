@@ -221,7 +221,18 @@ function mongoDBSettings(
   if (options.endpoint !== undefined || options.apiKey !== undefined) {
     warn('mongodb', 'Shardlens: mongodb is set, so endpoint and apiKey are ignored. Use one or the other.');
   }
-  return { ...settings, uri: settings.uri.trim() };
+  const checked = { ...settings, uri: settings.uri.trim() };
+  // The collector refuses to start with a value it can't use, and nothing would be recorded: often a string or NaN
+  // read from an environment variable.
+  const days: unknown = checked.rawRetentionDays;
+  if (days !== undefined && !(Number.isInteger(days) && (days as number) >= 7 && (days as number) <= 90)) {
+    warn(
+      'mongodb.rawRetentionDays',
+      "Shardlens: mongodb.rawRetentionDays must be a whole number of days from 7 to 90; it is ignored, and the dashboard's setting is used.",
+    );
+    delete checked.rawRetentionDays;
+  }
+  return checked;
 }
 
 function attach(client: Client, options: ShardlensOptions): Shardlens {
@@ -651,6 +662,8 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
 
   let stopping: Promise<void> | undefined;
   async function stop(opts: { timeoutMs?: number }): Promise<void> {
+    const timeoutMs = Number.isFinite(opts.timeoutMs) && Number(opts.timeoutMs) >= 0 ? Number(opts.timeoutMs) : 2_000;
+    const deadline = Date.now() + timeoutMs;
     try {
       for (const t of timers) clearInterval(t);
       clearTimeout(restTimer);
@@ -664,7 +677,8 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       count('shutdown', error);
     }
     await transport.shutdown(opts);
-    await collector?.close().catch((error: unknown) => count('shutdown', error));
+    // The in-bot collector gets the time left: closing on a MongoDB that doesn't answer can take a minute.
+    await collector?.close(Math.max(0, deadline - Date.now())).catch((error: unknown) => count('shutdown', error));
   }
 
   return {

@@ -39,6 +39,27 @@ export async function apiRoutes(app: FastifyInstance, deps: Deps): Promise<void>
     };
   });
 
+  // The slower tiles read minutes of single events: refreshed once for all of an app's streams, and at most every 10
+  // seconds, however many tabs (or visitors, in demo mode) keep a stream open. A failed refresh is not kept.
+  const slowTiles = new Map<string, { at: number; tiles: Promise<Record<string, unknown>> }>();
+  const refreshSlow = (appId: string): Promise<Record<string, unknown>> => {
+    const cached = slowTiles.get(appId);
+    if (cached && Date.now() - cached.at <= 10_000) return cached.tiles;
+    const tiles = deps.store.live.recent(appId).then(({ p95Ms5m, shards, servers }) => ({
+      p95Ms5m,
+      shards,
+      activeShards: shards.filter((s) => s.fresh).length,
+      staleShards: shards.filter((s) => !s.fresh).map((s) => s.shard),
+      servers,
+    }));
+    const entry = { at: Date.now(), tiles };
+    slowTiles.set(appId, entry);
+    tiles.catch(() => {
+      if (slowTiles.get(appId) === entry) slowTiles.delete(appId);
+    });
+    return tiles;
+  };
+
   // Open streams in all and per visitor, so one visitor (anyone, in demo mode) can't take every slot.
   let connections = 0;
   const perVisitor = new Map<string, number>();
@@ -66,20 +87,6 @@ export async function apiRoutes(app: FastifyInstance, deps: Deps): Promise<void>
     res.write('retry: 5000\n\n');
     const unwatch = deps.live.watch();
 
-    let slow: Record<string, unknown> = {};
-    let slowAt = 0;
-    const refreshSlow = async () => {
-      const { p95Ms5m, shards, servers } = await deps.store.live.recent(appId);
-      slow = {
-        p95Ms5m,
-        shards,
-        activeShards: shards.filter((s) => s.fresh).length,
-        staleShards: shards.filter((s) => !s.fresh).map((s) => s.shard),
-        servers,
-      };
-      slowAt = Date.now();
-    };
-
     let closed = false;
     let sending = false;
     let failureLogged = false;
@@ -88,7 +95,7 @@ export async function apiRoutes(app: FastifyInstance, deps: Deps): Promise<void>
       if (closed || sending) return;
       sending = true;
       try {
-        if (Date.now() - slowAt > 10_000) await refreshSlow();
+        const slow = await refreshSlow(appId);
         const tiles = { ts: new Date().toISOString(), ...deps.live.tiles(appId), ...slow };
         if (!closed) res.write(`event: tiles\ndata: ${JSON.stringify(tiles)}\n\n`);
       } catch (error) {

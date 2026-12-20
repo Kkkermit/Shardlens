@@ -496,6 +496,34 @@ describe('live tiles stream', () => {
       await app.close();
     }
   });
+
+  it('refreshes the slow tiles once for all the streams open on an app, not once per stream', async () => {
+    let queries = 0;
+    const db = {
+      query: async () => {
+        queries++;
+        return { rows: [] };
+      },
+    } as unknown as Db;
+    const config = loadConfig({ ...base, SHARDLENS_DEMO: 'true', LOG_LEVEL: 'silent' });
+    const app = await serve(config, db);
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    const aborted = new AbortController();
+    const streams: Response[] = [];
+    try {
+      for (let i = 0; i < 8; i++) {
+        const res = await fetch(`${address}/v1/live`, { signal: aborted.signal });
+        await (res.body as ReadableStream<Uint8Array>).getReader().read();
+        streams.push(res);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      // Each refresh reads minutes of single events: eight tabs, or a visitor opening eight streams, cost one.
+      expect(queries).toBe(3);
+    } finally {
+      aborted.abort();
+      await app.close();
+    }
+  });
 });
 
 describe('KeyStore', () => {

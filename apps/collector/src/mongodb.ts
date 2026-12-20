@@ -155,8 +155,13 @@ interface Running {
 }
 
 /** The collector without an HTTP server: the SDK's routes, the background jobs and live updates (ADR 0025). */
-async function startWithoutServer(config: Config, store: Store, ingestKey: string): Promise<Running> {
-  const prepared = await prepareCollector(config, store);
+async function startWithoutServer(
+  config: Config,
+  store: Store,
+  ingestKey: string,
+  seedKeys: () => Promise<void>,
+): Promise<Running> {
+  const prepared = await prepareCollector(config, store, { seedKeys });
   const log = jsonLog(config.logLevel);
   try {
     await prepared.start(log);
@@ -187,7 +192,6 @@ export async function startMongoCollector(options: MongoCollectorOptions): Promi
     const appId = options.appId ?? (await onlyApp(m.c));
     const store = new MongoStore(m);
     const secrets = await appSecrets(m.c, appId);
-    await seedGeneratedKeys(store, appId, secrets);
     const dashboard = options.dashboard;
     const port = dashboard?.port ?? 8080;
     const host = dashboard?.host ?? '127.0.0.1';
@@ -215,13 +219,14 @@ export async function startMongoCollector(options: MongoCollectorOptions): Promi
       logLevel: options.logLevel ?? 'warn',
     };
     const links = dashboard ? new SignInLinks() : undefined;
+    const seedKeys = () => seedGeneratedKeys(store, appId, secrets);
     let served: Running | undefined;
     // Another process of this bot may serve the dashboard already: this one then stores its events and leaves it be.
     if (dashboard && (await portFree(port, host))) {
       // Loaded only here, so a process that serves no dashboard loads neither Fastify nor the routes.
       const { startCollector } = await import('./app.js');
       try {
-        const collector = await startCollector(config, store, [], { signInLinks: links });
+        const collector = await startCollector(config, store, [], { signInLinks: links, seedKeys });
         served = {
           fetch: inProcessFetch(collector.server, secrets.ingestKey),
           address: collector.address,
@@ -232,7 +237,7 @@ export async function startMongoCollector(options: MongoCollectorOptions): Promi
         if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
       }
     }
-    const running = served ?? (await startWithoutServer(config, store, secrets.ingestKey));
+    const running = served ?? (await startWithoutServer(config, store, secrets.ingestKey, seedKeys));
     const dashboardUrl =
       running.address === undefined
         ? undefined
