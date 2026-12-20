@@ -9,12 +9,10 @@ import {
   OUTCOME,
   parseUserHash,
 } from '../../../ingest/codes.js';
+import { LATE_MS } from '../../rollup-windows.js';
 import type { IngestContext, IngestItem, IngestStorage, SealedActor, WriteResult } from '../../store.js';
 import { ensureUniquesPartition } from '../partitions.js';
 import { applyGuildJoin, applyGuildLeave, applyGuildUpdate, applySnapshot, recordGuildEvent } from './guilds.js';
-
-/** Minutes older than this when they arrive are marked dirty so the rollup job recomputes them. */
-const LATE_MS = 2 * 60_000;
 
 const minute = (ts: number) => new Date(Math.floor(ts / 60_000) * 60_000);
 

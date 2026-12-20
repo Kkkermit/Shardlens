@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Event } from '@shardlens/schema';
 import { Binary, type Collection, type Document, type OptionalUnlessRequiredId, UUID } from 'mongodb';
 import { COMMAND_SCOPE, INSTALL, KIND, MEMBER_TIER, OUTCOME, parseUserHash } from '../../../ingest/codes.js';
+import { LATE_MS } from '../../rollup-windows.js';
 import type { IngestContext, IngestItem, IngestStorage, SealedActor, WriteResult } from '../../store.js';
 import type {
   AppInfoDoc,
@@ -25,9 +26,6 @@ import { uniqueId } from '../uniques.js';
 import { compact, insertNew, refusedInput } from '../writes.js';
 import { applyGuildEvents, type GuildEvent, recordCommandActivity } from './guilds.js';
 import { applySnapshot } from './snapshots.js';
-
-/** Minutes older than this when they arrive are marked dirty so the rollup job recomputes them. */
-const LATE_MS = 2 * 60_000;
 
 const minute = (ts: number) => Math.floor(ts / 60_000) * 60_000;
 

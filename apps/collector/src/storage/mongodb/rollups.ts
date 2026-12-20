@@ -1,5 +1,6 @@
 import { BUCKETS } from '@shardlens/core';
 import type { AnyBulkWriteOperation, Collection } from 'mongodb';
+import { MAX_DIRTY_SPAN_MS, mergeWindows, minuteRollupFloor, recentWindow } from '../rollup-windows.js';
 import { type DirtyBucketDoc, dimsKey, type RollupDoc, rollupId } from './collections.js';
 import type { Mongo } from './connect.js';
 import { realSum, type WeightRows } from './query/real-sums.js';
@@ -19,19 +20,6 @@ import { type Grain, ROLLUP_SOURCES, type SourceRow, sumHistograms } from './rol
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
-/** Most late-event history one run recomputes; the rest stays marked for the next run. */
-const MAX_DIRTY_SPAN_MS = 6 * HOUR;
-/**
- * Ingest marks an event's minute dirty only when it arrives more than 2 minutes late (`LATE_MS` in ingest/write.ts).
- * Anything newer must be inside the next run's recent window, however long after its arrival that run starts.
- */
-const NOT_MARKED_MS = 2 * MINUTE;
-/** Every run recomputes at least this much recent history, whether or not anything was marked. */
-const RECENT_MS = 5 * MINUTE;
-/** A recent window never reaches further back than this; older history relies on dirty marks. */
-const MAX_RECENT_MS = HOUR;
-/** Minute rollups are kept 14 days; whole days from this many days back are certain to have all of theirs. */
-const MINUTE_RETENTION_DAYS = 13;
 /** Most single-event history one recompute reads at once, by grain: a backfill goes through its range in pieces. */
 const CHUNK_MS: Record<Grain, number> = { minute: 6 * HOUR, hour: 7 * DAY, day: 31 * DAY };
 /** Histogram buckets are int4 on PostgreSQL, which keeps a full one at the maximum. */
@@ -303,7 +291,7 @@ async function recompute(
   apps: readonly AppRetention[],
   skipped: Skipped,
 ): Promise<void> {
-  const minuteFloor = floorTo(now.getTime(), DAY) - MINUTE_RETENTION_DAYS * DAY;
+  const minuteFloor = minuteRollupFloor(now);
   if (to > minuteFloor) {
     for (const [start, ids] of byStart(apps, Math.max(from, minuteFloor))) {
       for (let lo = start; lo < to; lo += CHUNK_MS.minute) {
@@ -332,23 +320,11 @@ export async function backfillRollups(m: Mongo, from: Date, to: Date, now = new 
   await recompute(m, from.getTime(), to.getTime(), now, await appRetention(m, now), []);
 }
 
-function mergeWindows(windows: [number, number][]): [number, number][] {
-  const sorted = [...windows].sort((a, b) => a[0] - b[0]);
-  const out: [number, number][] = [];
-  for (const [from, to] of sorted) {
-    const last = out.at(-1);
-    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
-    else out.push([from, to]);
-  }
-  return out;
-}
-
 /**
  * The every-minute rollup run: recent minutes plus minutes marked dirty by late events (merged into ranges and capped
  * per run), then the hours and days they belong to, so hourly and daily charts are at most a minute behind.
+ * `since` is when the previous run started ({@link recentWindow}).
  *
- * The recent window reaches back to before the previous run started (`since`), less the age at which ingest starts
- * marking events late, so an event that wasn't marked is always inside some run's window, even when runs fall behind.
  * Marks stay until the run that recomputed their minutes finishes, and the run marks its own recent minutes too: a run
  * that fails or dies leaves them for the next. A mark raised again by a late event while the run works (`n`) stays.
  */
@@ -358,9 +334,7 @@ export async function runRollups(
   opts: { since?: Date | undefined } = {},
 ): Promise<{ windows: number; skipped: string[] }> {
   const { c } = m;
-  const end = floorTo(now.getTime(), MINUTE) + MINUTE;
-  const sinceFrom = opts.since ? floorTo(opts.since.getTime() - NOT_MARKED_MS, MINUTE) : end;
-  const recentFrom = Math.max(end - MAX_RECENT_MS, Math.min(end - RECENT_MS, sinceFrom));
+  const { from: recentFrom, end } = recentWindow(now, opts.since);
   const apps = await appRetention(m, now);
   // The oldest marked minutes first, as many as one run takes, whichever apps marked them.
   const limit = MAX_DIRTY_SPAN_MS / MINUTE;
