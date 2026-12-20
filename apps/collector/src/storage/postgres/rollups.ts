@@ -302,7 +302,9 @@ export async function runUniques(db: Db, appId?: string, onlyPeriod?: string, fi
         GROUP BY u.app_id, u.day, u.scope, u.scope_key
        ON CONFLICT (app_id, grain, start_day, scope, scope_key) DO UPDATE
          SET users = EXCLUDED.users, new_users = EXCLUDED.new_users, final = EXCLUDED.final
-         WHERE NOT unique_counts.final`,
+         WHERE NOT unique_counts.final
+           AND (unique_counts.users, unique_counts.new_users, unique_counts.final)
+               IS DISTINCT FROM (EXCLUDED.users, EXCLUDED.new_users, EXCLUDED.final)`,
       params,
     );
     const start = new Date(bounds.start).toISOString().slice(0, 10);
@@ -316,18 +318,20 @@ export async function runUniques(db: Db, appId?: string, onlyPeriod?: string, fi
        HAVING date_trunc('week', day)::date >= $4::date AND date_trunc('week', day)::date + 7 <= $5::date
        ON CONFLICT (app_id, grain, start_day, scope, scope_key) DO UPDATE
          SET users = EXCLUDED.users, final = EXCLUDED.final
-         WHERE NOT unique_counts.final`,
+         WHERE NOT unique_counts.final
+           AND (unique_counts.users, unique_counts.final) IS DISTINCT FROM (EXCLUDED.users, EXCLUDED.final)`,
       [...params, start, end],
     );
-    // Whole period, every scope (start_day = first day of the period).
+    // Whole period, by the scopes ingest writes (older versions also wrote `locale` and `install`, which nothing reads).
     await db.query(
       `INSERT INTO unique_counts (app_id, grain, start_day, scope, scope_key, users, new_users, final)
        SELECT app_id, 'month', $4::date, scope, scope_key, count(DISTINCT user_hash), 0, $3
-         FROM uniques WHERE app_id = $1 AND period = $2
+         FROM uniques WHERE app_id = $1 AND period = $2 AND scope IN ('global', 'command', 'guild')
         GROUP BY app_id, scope, scope_key
        ON CONFLICT (app_id, grain, start_day, scope, scope_key) DO UPDATE
          SET users = EXCLUDED.users, final = EXCLUDED.final
-         WHERE NOT unique_counts.final`,
+         WHERE NOT unique_counts.final
+           AND (unique_counts.users, unique_counts.final) IS DISTINCT FROM (EXCLUDED.users, EXCLUDED.final)`,
       [...params, start],
     );
   }

@@ -133,10 +133,11 @@ describe('MongoStore', () => {
       expect(new Set(stored).size).toBe(30);
       expect(stored).toHaveLength(30);
       expect(await m.c.interactions.countDocuments({ appId: APP })).toBe(70);
-      // 8 people, everyone and per command, server, language and install type: one document each per day.
+      // 8 people, everyone, per command and per server: one document each per day, and none by language or install.
       const global = await m.c.uniques.countDocuments({ '_id.scope': 'global' });
       expect(global).toBeGreaterThanOrEqual(8);
-      expect(await m.c.uniques.countDocuments({ '_id.scope': 'install', '_id.scopeKey': 'guild' })).toBe(global);
+      expect(await m.c.uniques.countDocuments({ '_id.scope': 'guild' })).toBe(global);
+      expect(await m.c.uniques.countDocuments({ '_id.scope': { $nin: ['global', 'command', 'guild'] } })).toBe(0);
     });
 
     it('stores the rest of a batch, event by event, when one of its events has a key BSON cannot hold', async () => {
