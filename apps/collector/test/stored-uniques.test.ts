@@ -24,12 +24,12 @@ describe('StoredUniques', () => {
     expect(stored.fresh(['a'], NOW)).toEqual(['a']);
   });
 
-  it('starts again rather than grow past its cap', () => {
+  it('forgets the keys stored longest ago rather than grow past its cap', () => {
     const stored = new StoredUniques();
     const keys = Array.from({ length: 20_000 }, (_, i) => `k${i}`);
     stored.stored(keys, NOW);
     expect(stored.fresh(['k0', 'k19999'], NOW)).toEqual([]);
-    stored.stored(['one more'], NOW);
-    expect(stored.fresh(['k0', 'one more'], NOW)).toEqual(['k0']);
+    stored.stored(['one more', 'and another'], NOW);
+    expect(stored.fresh(['k0', 'k1', 'k2', 'k19999', 'one more'], NOW)).toEqual(['k0', 'k1']);
   });
 });

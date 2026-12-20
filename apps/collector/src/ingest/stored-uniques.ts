@@ -7,9 +7,9 @@ const MAX_KEYS = 20_000;
  * document that is there already still counts against a hosted database's operations: with this, a user costs one
  * write per scope a day, not one per command.
  *
- * Forgotten at each UTC midnight, when full, and on an erase, so a user erased here is counted again from their next
- * command. A process that didn't do the erase may skip that user's documents for the rest of the day: they count again
- * from the next.
+ * Forgotten at each UTC midnight and on an erase, so a user erased here is counted again from their next command. A
+ * process that didn't do the erase may skip that user's documents for the rest of the day: they count again from the
+ * next.
  */
 export class StoredUniques {
   readonly #keys = new Set<string>();
@@ -21,11 +21,14 @@ export class StoredUniques {
     return [...keys].filter((key) => !this.#keys.has(key));
   }
 
-  /** Once the documents of `keys` are stored. */
+  /** Once the documents of `keys` are stored. Past the cap, the keys stored longest ago go first. */
   stored(keys: readonly string[], now: Date): void {
     this.#turnOfDay(now);
-    if (this.#keys.size + keys.length > MAX_KEYS) this.#keys.clear();
-    for (const key of keys) this.#keys.add(key);
+    for (const key of keys) {
+      const oldest = this.#keys.size >= MAX_KEYS ? this.#keys.values().next() : undefined;
+      if (oldest && !oldest.done) this.#keys.delete(oldest.value);
+      this.#keys.add(key);
+    }
   }
 
   forget(): void {
