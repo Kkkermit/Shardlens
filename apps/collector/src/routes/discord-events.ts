@@ -56,8 +56,8 @@ function deliveryId(ts: number, rawBody: Buffer): string {
 /**
  * `POST /v1/discord/events`: Discord webhook events. The signature is checked over the raw body;
  * PING and events are answered `204` before any processing so Discord's 3-second limit is never at risk; events are
- * processed from a bounded in-memory queue. User IDs are hashed with the current salt, never stored raw (the
- * installer is kept encrypted in audit mode only).
+ * processed from a bounded in-memory queue. User IDs are hashed with the salt of the event's period, never stored raw
+ * (the installer is kept encrypted in audit mode only).
  */
 export async function discordEventRoutes(app: FastifyInstance, deps: Deps): Promise<void> {
   const verify = deps.config.discordPublicKey ? makeDiscordVerifier(deps.config.discordPublicKey) : undefined;
