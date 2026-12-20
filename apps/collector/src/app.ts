@@ -54,25 +54,34 @@ interface RunningCollector {
 }
 
 /**
- * Bootstrap shared by the standalone collector and embedded mode, after migrations: registers the app and its
- * configured keys, makes sure partitions and salts exist, then starts live updates, the HTTP server and the jobs.
- * `migrationsApplied` (what this start changed in the database) goes into the start-up log line. With `listen: false`
- * nothing listens, and the API is answered in this process only (`server.inject`): the in-bot MongoDB runner.
+ * Bootstrap shared by the standalone collector and embedded mode, after migrations: registers the app, makes sure
+ * partitions or indexes exist, stores its configured keys (and `seedKeys`'s), makes sure salts exist, then starts live
+ * updates, the HTTP server and the jobs. `migrationsApplied` (what this start changed in the database) goes into the
+ * start-up log line. With `listen: false` nothing listens, and the API is answered in this process only
+ * (`server.inject`): the in-bot MongoDB runner.
  */
 export async function startCollector(
   config: Config,
   store: Store,
   migrationsApplied: readonly string[],
-  opts: { listen?: boolean | undefined; signInLinks?: SignInLinks | undefined } = {},
+  opts: {
+    listen?: boolean | undefined;
+    signInLinks?: SignInLinks | undefined;
+    /** Stores more keys, such as those generated for the app on MongoDB. */
+    seedKeys?: (() => Promise<void>) | undefined;
+  } = {},
 ): Promise<RunningCollector> {
   await store.apps.register(config.appId);
+  // Before any key: on MongoDB only the unique index on a key's hash stops processes that start together from
+  // storing the same key twice, and the index can't be built over the copies afterwards.
+  await store.prepare();
   if (config.ingestKey) await seedKey(store, config.appId, config.ingestKey, 'SHARDLENS_INGEST_KEY');
   if (config.readKey) await seedKey(store, config.appId, config.readKey, 'SHARDLENS_READ_KEY');
   if (config.activityKey) await seedKey(store, config.appId, config.activityKey, 'SHARDLENS_ACTIVITY_KEY');
+  await opts.seedKeys?.();
   if (config.mode && (await store.apps.setMode(config.appId, config.mode))) {
     await store.adminAudit.record(config.appId, null, 'settings_update', { fields: ['mode'], by: 'environment' });
   }
-  await store.prepare();
   const appRow = await store.apps.get(config.appId);
   await activeSalts(store, config.appId, appRow?.saltPeriod ?? 'month');
 
