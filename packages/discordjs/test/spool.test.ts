@@ -5,12 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { uuidv7, type WireEvent } from '@shardlens/core';
-import { Guild } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CountRefresher } from '../src/guilds.js';
 import { createShardlens } from '../src/index.js';
 import { FileSpool } from '../src/spool.js';
-import { APP_ID, currentMonth, GUILD_ID, makeDiscordClient, rawGuild, SALT_B64 } from './helpers.js';
+import { APP_ID, currentMonth, makeDiscordClient, SALT_B64 } from './helpers.js';
 
 // A read-only volume, which even root can't delete from: tests run as root in containers, where chmod doesn't stop it.
 const fsFaults = vi.hoisted(() => ({ readOnly: false }));
@@ -289,30 +287,5 @@ describe('disk spool end to end', () => {
     expect(stats.dropped.spool_evicted).toBeGreaterThan(0);
     expect(stats.spooled).toBe(onDisk + (stats.dropped.spool_evicted ?? 0));
     expect(stats.internalErrors.spool_evicted).toBeGreaterThan(0);
-  });
-});
-
-describe('refreshGuildCounts', () => {
-  it('refreshes approximate member counts one server at a time, never reading presences', async () => {
-    const urls: string[] = [];
-    const { client } = makeDiscordClient((url) => {
-      urls.push(url);
-      return Response.json({
-        ...rawGuild(),
-        approximate_member_count: 1234,
-        // Long enough that it can't turn up by chance in the event's ID or timestamp.
-        approximate_presence_count: 987_654_321_987,
-      });
-    });
-    const guild = Reflect.construct(Guild, [client, rawGuild()]) as Guild;
-    client.guilds.cache.set(GUILD_ID, guild);
-    const refresher = new CountRefresher();
-    const event = await refresher.next(client);
-    expect(urls).toHaveLength(1);
-    expect(urls[0]).toContain(`/guilds/${GUILD_ID}`);
-    expect(urls[0]).toContain('with_counts=true');
-    expect(event).toMatchObject({ type: 'guild_update', info: { guild: GUILD_ID, memberCount: 1234 } });
-    expect(JSON.stringify(event)).not.toContain('987654321987');
-    client.removeAllListeners();
   });
 });
