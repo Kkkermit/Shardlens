@@ -2,9 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import { openApiDocument } from '../openapi.js';
 import { runQuery } from '../query/run.js';
 import { QuerySpec } from '../query/spec.js';
+import { sdkConfig } from '../sdk-api/config.js';
 import { bearerToken } from '../security/auth.js';
 import { clientKey, type Deps } from '../server.js';
-import { activeSalts } from '../storage/salts.js';
 import { requireReader } from './guard.js';
 
 /** How often a live stream sends a heartbeat. `@shardlens/client` gives up on a stream that is quiet for three. */
@@ -14,20 +14,11 @@ export async function apiRoutes(app: FastifyInstance, deps: Deps): Promise<void>
   app.get('/v1/config', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
     const auth = await deps.keys.verify(bearerToken(req), 'ingest');
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
-    const a = await deps.store.apps.get(auth.appId);
-    if (!a) return reply.code(404).send({ error: 'unknown_app' });
-    const sampling = await deps.store.settings.get(auth.appId, 'sampling');
-    const salts = await activeSalts(deps.store, auth.appId, a.saltPeriod);
-    reply.header('cache-control', 'no-store');
-    return {
-      v: 1,
-      appId: auth.appId,
-      mode: a.mode,
-      saltPeriod: a.saltPeriod,
-      salts: salts.map((s) => ({ period: s.period, salt: s.secret.toString('base64url') })),
-      sampling: sampling ?? {},
-      serverTime: new Date(deps.store.now()).toISOString(),
-    };
+    const answer = await sdkConfig(deps, auth);
+    return reply
+      .code(answer.status)
+      .headers(answer.headers ?? {})
+      .send(answer.body);
   });
 
   app.post('/v1/query', { config: { rateLimit: { max: 600, timeWindow: '1 minute' } } }, async (req, reply) => {

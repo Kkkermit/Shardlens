@@ -388,7 +388,7 @@ describe('raw retention set by the configuration', () => {
     const backing = await (onPostgres ? postgresStore : mongoStore)();
     /** Starts a collector with these settings, reads its settings as the owner, and stops it. */
     const start = async (overrides: Partial<Config>) => {
-      const collector = await startCollector({ ...h.config, ...overrides }, backing.store, [], { listen: false });
+      const collector = await startCollector({ ...h.config, ...overrides }, backing.store, []);
       try {
         const session = await testSession(backing.store, 'discord', ADMIN);
         const settings = await collector.server.inject({
