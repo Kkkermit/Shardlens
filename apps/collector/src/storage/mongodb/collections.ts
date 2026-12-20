@@ -272,7 +272,7 @@ export interface RollupDoc {
   sum: number;
   min?: number;
   max?: number;
-  /** 40 buckets, as `@shardlens/core`'s `bucketOf`. */
+  /** By `@shardlens/core`'s `bucketOf`, at most 40 buckets: empty ones after the last used are left off. */
   hist?: number[];
 }
 
