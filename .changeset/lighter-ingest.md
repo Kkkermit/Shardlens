@@ -13,3 +13,4 @@ Fewer database reads and writes for every batch the SDK sends:
   period, which grows all month.
 - On MongoDB, a connection idle for a minute is closed (each holds about a megabyte on the server), unless the
   connection string sets `maxIdleTimeMS`.
+- When an API key was last used is written at most every 15 minutes instead of every minute.
