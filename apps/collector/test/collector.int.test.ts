@@ -583,7 +583,7 @@ describe('rollups, uniques and queries', () => {
     expect((await detail('ticket')).channelTypes).toEqual([{ key: '0', value: 75 }]);
   });
 
-  it('groups series by a dimension and decodes stored codes back to names', async () => {
+  it('groups by a dimension and decodes stored codes back to names', async () => {
     const res = await query(h.app, {
       kind: 'top',
       metric: 'interactions',
@@ -606,7 +606,7 @@ describe('rollups, uniques and queries', () => {
     expect(filtered.json().rows.reduce((a: number, r: { count: number }) => a + r.count, 0)).toBe(5);
   });
 
-  it('counts unique users per day from salted hashes only', async () => {
+  it("counts the month's unique users from salted hashes only", async () => {
     const users = onPostgres
       ? (
           await h.db.query<{ users: number }>(

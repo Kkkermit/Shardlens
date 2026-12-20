@@ -136,7 +136,7 @@ export async function ingestRoutes(app: FastifyInstance, deps: Deps, appState: A
         const keepDays = Math.min(ACCEPT_BACK_DAYS, appRecord?.rawRetentionDays ?? ACCEPT_BACK_DAYS);
         const oldest = now - (keepDays - 1) * 86_400_000;
         // Events written to gauges must also fit the gauge table's shorter window, or the insert would fail the batch.
-        const gaugeDays = Math.min(keepDays, RETENTION_DAYS.gauges as number);
+        const gaugeDays = Math.min(keepDays, RETENTION_DAYS.gauges);
         const oldestGauge = now - (gaugeDays - 1) * 86_400_000;
         const items: IngestItem[] = [];
         parsed.events.forEach((event, i) => {
@@ -149,13 +149,13 @@ export async function ingestRoutes(app: FastifyInstance, deps: Deps, appState: A
           else items.push({ index, event: shift === 0 ? event : { ...event, ts } });
         });
 
-        const hashed = new Set<string>();
+        const hashPeriods = new Set<string>();
         for (const { event } of items) {
           const user = (event as { user?: unknown }).user;
           const period = typeof user === 'string' ? parseUserHash(user)?.period : undefined;
-          if (period) hashed.add(period);
+          if (period) hashPeriods.add(period);
         }
-        const periods = await appState.livePeriods(auth.appId, hashed);
+        const periods = await appState.livePeriods(auth.appId, hashPeriods);
         let audit: Audit | undefined;
         if (envelope.mode === 'audit' && deps.config.auditKey) {
           const days = await appState.auditRetentionDays(auth.appId);

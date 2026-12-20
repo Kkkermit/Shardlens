@@ -135,7 +135,7 @@ async function main() {
   const start = now - 30 * DAY;
   // Gauges are kept for less than the history seeded here; older ones would be refused. The hour of margin covers
   // the time the seeding itself takes.
-  const oldestGauge = now - ((RETENTION_DAYS.gauges as number) - 1) * DAY + 3_600_000;
+  const oldestGauge = now - (RETENTION_DAYS.gauges - 1) * DAY + 3_600_000;
 
   // Fictional data must never be mixed into a real bot's analytics.
   if (!(await store.demo.isEmpty(appId)) && !process.argv.includes('--force')) {
@@ -289,7 +289,6 @@ async function main() {
     premium: rand() < 0.06,
   }));
 
-  const ticketMessages: { id: string; ts: number }[] = [];
   for (let day = 0; day < 30; day++) {
     const dayStart = start + day * DAY;
     const weekday = new Date(dayStart).getUTCDay();
@@ -386,7 +385,6 @@ async function main() {
       );
 
       if (cmd.name === 'ticket' && sub === 'open') {
-        ticketMessages.push({ id, ts });
         if (rand() < 0.8) {
           const clickTs = Math.round(Math.min(now - 30_000, ts + lognormal(600_000, 1)));
           await pushUser(

@@ -168,8 +168,8 @@ export async function sendReportNow(
   appId: string,
   id: string,
   opts: ReportOptions,
-  now = new Date(),
 ): Promise<Delivery | undefined> {
+  const now = new Date();
   const row = await store.reports.find(appId, id, now);
   return row ? send(store, row, opts, now) : undefined;
 }
