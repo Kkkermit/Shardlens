@@ -157,7 +157,7 @@ The free tier allows 512 MB of storage and 100 operations a second.
 
 - **Operations** are far off for most bots. Each process writes a batch about every 5 seconds, a few operations whatever
   the number of events in it; the background jobs add a few a minute, and live tiles cost nothing while no dashboard
-  is open.
+  is open. REST calls are written once a minute, a document per method, route and status, and SDK health once a minute.
 - **Storage** is what fills, mostly with single events, which go after the days set in **Settings → Data retention**.
   A slash command takes about 360 bytes uncompressed (about 150 on disk), with its share of the unique-user counts and
   rollups on top. At the default 35 days that is room for roughly 30,000 commands a day; at 14 days, about 75,000.

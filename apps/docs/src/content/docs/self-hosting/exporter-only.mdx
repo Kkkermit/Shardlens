@@ -119,8 +119,8 @@ translators turn into the Prometheus names.
 
 <ExporterMetricsTable />
 
-Gauges appear once they have a value: process gauges after 30 seconds, ping once a shard has had a heartbeat, the
-identify budget on the process that runs shard 0.
+Gauges appear once they have a value: process gauges after 30 seconds (or the `gaugeIntervalMs` you set), ping once a
+shard has had a heartbeat, the identify budget on the process that runs shard 0.
 
 ## Privacy and cardinality
 

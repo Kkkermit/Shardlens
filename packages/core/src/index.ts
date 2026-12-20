@@ -9,6 +9,7 @@ export {
   type ClientOptions,
   type ClientStats,
   type DataMode,
+  type EnqueueOptions,
   type FlushOptions,
   type Logger,
   nextPeriodStart,

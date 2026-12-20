@@ -98,6 +98,27 @@ describe('under waitUntil', () => {
     expect(collector.configRequests()).toBe(3);
   });
 
+  it('sends SDK health with the first request, then with the first one a minute after the last it sent', async () => {
+    // Only the clock is faked: each request sends its own events, once.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { collector, lens } = setup();
+    const handle = lens.wrapInteractionHandler(answer);
+    const healthSent = async () => {
+      const before = collector.events('sdk_health').length;
+      const ctx = new Ctx();
+      await handle(slash(), ctx);
+      await ctx.settle();
+      return collector.events('sdk_health').length > before;
+    };
+    expect(await healthSent()).toBe(true);
+    expect(await healthSent()).toBe(false);
+    vi.setSystemTime(Date.now() + 59_000);
+    expect(await healthSent()).toBe(false);
+    vi.setSystemTime(Date.now() + 1_000);
+    expect(await healthSent()).toBe(true);
+    expect(collector.events('interaction')).toHaveLength(4);
+  });
+
   it('never replaces a client that has no collector to send to', async () => {
     const warnings: string[] = [];
     const { collector, lens } = setup({

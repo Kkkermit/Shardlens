@@ -123,6 +123,7 @@ export interface ShardlensOptions {
     exporters?: readonly ShardlensExporter[] | undefined;
     fetch?: typeof fetch | undefined;
     flushIntervalMs?: number | undefined;
+    gaugeIntervalMs?: number | undefined;
     isExpectedError?: ((error: unknown) => boolean) | undefined;
     logger?: Logger | undefined;
     maxBatchSize?: number | undefined;
