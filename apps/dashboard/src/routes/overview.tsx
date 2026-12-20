@@ -127,7 +127,7 @@ export function OverviewPage() {
               </ul>
             </QueryBody>
           </Panel>
-          <Panel title="Bot processes" subtitle="SDK health reported with each batch">
+          <Panel title="Bot processes" subtitle="SDK health, reported about once a minute">
             <QueryBody query={overview}>
               {o && o.sdkInstances.length > 0 ? (
                 <DataTable

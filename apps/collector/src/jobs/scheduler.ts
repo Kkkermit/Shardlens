@@ -84,7 +84,8 @@ export function startJobs(
     void serial('rollups', rollups);
     if (opts) void serial('alerts', () => runAlerts(store, opts));
     if (opts && due('reports', 5 * MINUTE)) void serial('reports', () => runReports(store, opts));
-    if (due('uniques', 5 * MINUTE)) void serial('uniques', () => store.jobs.runUniques());
+    // It reads every unique-user row of the salt period, which grows all month; a dashboard needs no fresher counts.
+    if (due('uniques', 15 * MINUTE)) void serial('uniques', () => store.jobs.runUniques());
     if (due('partitions', HOUR)) void serial('partitions', () => store.jobs.ensurePartitions(new Date()));
     if (due('salts', HOUR)) void serial('salts', () => runSalts(store, new Date()));
     if (due('retention', 24 * HOUR)) void serial('retention', () => store.jobs.runRetention(new Date()));

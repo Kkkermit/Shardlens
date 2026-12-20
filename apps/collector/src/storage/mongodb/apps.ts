@@ -53,6 +53,14 @@ export function mongoApps({ c }: Mongo): AppStorage {
       return changed.modifiedCount > 0;
     },
 
+    async setRawRetentionDays(appId, days) {
+      const changed = await c.apps.updateOne(
+        { _id: appId, rawRetentionDays: { $ne: days } },
+        { $set: { rawRetentionDays: days } },
+      );
+      return changed.modifiedCount > 0;
+    },
+
     async meta(appId): Promise<AppMeta | undefined> {
       const [app, info] = await Promise.all([
         c.apps.findOne({ _id: appId }),

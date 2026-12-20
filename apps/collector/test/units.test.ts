@@ -105,6 +105,20 @@ describe('loadConfig', () => {
       /SHARDLENS_ACTIVITY_KEY/,
     );
   });
+
+  it('takes the raw retention from the environment, 7 to 90 days, and leaves it to Settings when empty', () => {
+    expect(loadConfig(base).rawRetentionDays).toBeUndefined();
+    expect(loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '' }).rawRetentionDays).toBeUndefined();
+    expect(loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '14' }).rawRetentionDays).toBe(14);
+    expect(loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '7' }).rawRetentionDays).toBe(7);
+    expect(loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '90' }).rawRetentionDays).toBe(90);
+    for (const value of ['6', '91', '0', '-14', '14.5', 'two weeks']) {
+      expect(() => loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: value }), value).toThrow(
+        /SHARDLENS_RAW_RETENTION_DAYS/,
+      );
+    }
+    expect(() => loadConfig({ ...base, SHARDLENS_RAW_RETENTION_DAYS: '91' })).toThrow(/7 to 90 days/);
+  });
 });
 
 /** Read by `docker-compose.yml` and its ClickHouse override, not by the collector. */
@@ -486,19 +500,38 @@ describe('live tiles stream', () => {
 
 describe('KeyStore', () => {
   const realKey = `slk_ingest_${'A'.repeat(43)}`;
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   function store() {
     let lookups = 0;
+    let touches = 0;
     const db = {
       async query(sql: string, params: unknown[]) {
+        if (sql.startsWith('UPDATE api_keys')) touches++;
         if (!sql.startsWith('SELECT')) return { rows: [] };
         lookups++;
         const known = Buffer.isBuffer(params[0]) && params[0].equals(createHash('sha256').update(realKey).digest());
         return { rows: known ? [{ id: '1', app_id: '1234567890123456789', scope: 'ingest' }] : [] };
       },
     };
-    return { keys: new KeyStore(new PostgresStore(db as unknown as Db)), lookups: () => lookups };
+    return {
+      keys: new KeyStore(new PostgresStore(db as unknown as Db)),
+      lookups: () => lookups,
+      touches: () => touches,
+    };
   }
+
+  it('writes when a key was last used at most every 15 minutes, while it is used all the time', async () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 20) });
+    const { keys, touches } = store();
+    for (let minute = 0; minute < 40; minute++) {
+      expect(await keys.verify(realKey, 'ingest')).toBeDefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(touches()).toBe(3);
+  });
 
   it('looks a key up once a minute, whether it is known or not', async () => {
     const { keys, lookups } = store();

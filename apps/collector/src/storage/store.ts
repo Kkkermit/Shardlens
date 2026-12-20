@@ -83,6 +83,8 @@ export interface AppStorage {
   update(appId: string, changes: Partial<AppRecord>): Promise<void>;
   /** `true` when the mode was another before. */
   setMode(appId: string, mode: AppMode): Promise<boolean>;
+  /** `true` when single events were kept another number of days before. */
+  setRawRetentionDays(appId: string, days: number): Promise<boolean>;
   meta(appId: string): Promise<AppMeta | undefined>;
   /**
    * Whether the user owns the application or is on its team, as the bot last reported (`app_info`). `undefined` when
