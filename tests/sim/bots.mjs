@@ -38,8 +38,8 @@ export const BOTS = {
     databases: ['postgres', 'mysql'],
     env: ({ collector }) => ({ SHARDLENS_URL: collector.url, SHARDLENS_INGEST_KEY: collector.ingestKey }),
   },
-  // The bots below keep their data in their own MongoDB, and Shardlens with it: no collector process. The collector image
-  // on the same database reads the numbers (`collectorPort`), and so does `shardlens dashboard` (`dashboardPort`).
+  // The `mongo-` bots keep their data in their own MongoDB, and Shardlens with it: no collector process. The collector
+  // image on the same database reads the numbers (`collectorPort`), and so does `shardlens dashboard` (`dashboardPort`).
   'mongo-prefix': {
     main: 'index.js',
     discordPort: base + 11,

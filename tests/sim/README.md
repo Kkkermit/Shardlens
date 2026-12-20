@@ -9,13 +9,14 @@ pnpm sim               # all eight bots
 pnpm sim ts-guide      # one or more of them
 ```
 
-It needs Docker and takes about five minutes. It:
+It needs Docker and takes about ten minutes. It:
 
 1. builds and packs every published package (`pnpm pack`) into a temporary folder;
 2. copies the bots in `bots/` there and installs them with npm, with every `@shardlens/*` package (and the CLI)
    pointing at the tarballs;
 3. starts the databases the bots use in Docker: `shardlens-sim-postgres` for the standalone collector,
-   `shardlens-sim-mysql` for its copy of the events and `shardlens-sim-mongo` for the Sapphire bot;
+   `shardlens-sim-mysql` for its copy of the events and `shardlens-sim-mongo` for the Sapphire bot and the four
+   `mongo-` bots;
 4. runs each bot against the fake Discord (`fake-discord/`), which sends it a scripted scenario
    (`fake-discord/scenarios.mjs`), then checks the collector's counts against what was sent, stops the bot with
    `SIGINT` (a sharded bot's manager has to pass it on to its shards) and searches the logs, the collector's database and the copy for raw user IDs, usernames, display names,
