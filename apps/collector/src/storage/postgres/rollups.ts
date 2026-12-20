@@ -92,12 +92,29 @@ const MINUTE_SOURCES: readonly string[] = [
     GROUP BY app_id, 2, name`,
 ];
 
-const UPSERT = `ON CONFLICT (app_id, metric, dims_hash, bucket) DO UPDATE
-  SET dims = EXCLUDED.dims, count = EXCLUDED.count, sum = EXCLUDED.sum, min = EXCLUDED.min, max = EXCLUDED.max,
-      hist = EXCLUDED.hist`;
-
 type Grain = 'minute' | 'hour' | 'day';
 const GRAIN_TABLE: Record<Grain, string> = { minute: 'rollup_1m', hour: 'rollup_1h', day: 'rollup_1d' };
+
+/*
+ * Most of each run's window is what the previous run already wrote. Updating a row to the values it holds still writes
+ * a new row version (WAL, index entries, a dead row for vacuum), and an upsert locks the row it conflicts with, which
+ * writes too, even when its WHERE then skips the update. So a recomputed row `s` that matches the stored one is left
+ * out before the INSERT, and one that reaches it is updated only if a figure differs (another run may have written it
+ * in between).
+ *
+ * The stored row is looked up by a subquery per row, not a join: as an anti-join the planner may read the whole table
+ * (all of `rollup_1h`, every minute) where a primary-key probe per row reads a few pages.
+ */
+const CHANGED = (table: string) => `(
+  SELECT (o.dims, o.count, o.sum, o.min, o.max, o.hist) IS NOT DISTINCT FROM (s.dims, s.count, s.sum, s.min, s.max, s.hist)
+    FROM ${table} o WHERE (o.app_id, o.metric, o.dims_hash, o.bucket) = (s.app_id, s.metric, s.dims_hash, s.bucket)
+) IS NOT TRUE`;
+/** For an `INSERT INTO <rollup table> AS r`. */
+const UPSERT = `ON CONFLICT (app_id, metric, dims_hash, bucket) DO UPDATE
+  SET dims = EXCLUDED.dims, count = EXCLUDED.count, sum = EXCLUDED.sum, min = EXCLUDED.min, max = EXCLUDED.max,
+      hist = EXCLUDED.hist
+  WHERE (r.dims, r.count, r.sum, r.min, r.max, r.hist)
+        IS DISTINCT FROM (EXCLUDED.dims, EXCLUDED.count, EXCLUDED.sum, EXCLUDED.min, EXCLUDED.max, EXCLUDED.hist)`;
 
 /** Statements that failed on their data, as `metric grain from–to`. */
 type Skipped = string[];
@@ -123,10 +140,11 @@ async function rollupFromRaw(db: Db, grain: Grain, from: Date, to: Date, skipped
   for (const [i, source] of MINUTE_SOURCES.entries()) {
     await isolated(skipped, `source ${i} by ${grain} ${span(from, to)}`, () =>
       db.query(
-        `INSERT INTO ${GRAIN_TABLE[grain]} (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
-         SELECT s.app_id, s.bucket, s.metric, sha256(convert_to(s.dims::text, 'UTF8')), s.dims,
-                s.count, s.sum, s.min, s.max, s.hist
-           FROM (${source}) AS s(app_id, bucket, metric, dims, count, sum, min, max, hist)
+        `INSERT INTO ${GRAIN_TABLE[grain]} AS r (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
+         SELECT s.app_id, s.bucket, s.metric, s.dims_hash, s.dims, s.count, s.sum, s.min, s.max, s.hist
+           FROM (SELECT *, sha256(convert_to(dims::text, 'UTF8')) AS dims_hash
+                   FROM (${source}) AS q(app_id, bucket, metric, dims, count, sum, min, max, hist)) AS s
+          WHERE ${CHANGED(GRAIN_TABLE[grain])}
          ${UPSERT}`,
         [from, to, grain],
       ),
@@ -138,11 +156,13 @@ async function cascade(db: Db, grain: 'hour' | 'day', from: Date, to: Date, skip
   const table = grain === 'hour' ? 'rollup_1h' : 'rollup_1d';
   await isolated(skipped, `minutes into ${grain}s ${span(from, to)}`, () =>
     db.query(
-      `INSERT INTO ${table} (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
-       SELECT app_id, date_trunc('${grain}', bucket), metric, dims_hash, (array_agg(dims))[1],
-              sum(count), sum(sum), min(min), max(max), shardlens_hist_sum(hist)
-         FROM rollup_1m WHERE bucket >= $1 AND bucket < $2
-        GROUP BY app_id, date_trunc('${grain}', bucket), metric, dims_hash
+      `INSERT INTO ${table} AS r (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
+       SELECT * FROM (
+         SELECT app_id, date_trunc('${grain}', bucket) AS bucket, metric, dims_hash, (array_agg(dims))[1] AS dims,
+                sum(count) AS count, sum(sum) AS sum, min(min) AS min, max(max) AS max, shardlens_hist_sum(hist) AS hist
+           FROM rollup_1m WHERE bucket >= $1 AND bucket < $2
+          GROUP BY app_id, date_trunc('${grain}', bucket), metric, dims_hash) AS s
+        WHERE ${CHANGED(table)}
        ${UPSERT}`,
       [from, to],
     ),
