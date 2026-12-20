@@ -246,17 +246,21 @@ describe('embedded collector (PGlite)', () => {
   );
 
   it(
-    'runs without the dashboard, in the mode it is given, with a key for a dashboard of your own',
+    'runs without the dashboard, in the mode and raw retention it is given, with a key for a dashboard of your own',
     { timeout: 60_000 },
     async () => {
       const own = mkdtempSync(join(tmpdir(), 'shardlens-embedded-headless-'));
       writeSecrets(own, SECRETS);
       const options = { dataDir: own, appId: APP_ID, port: 0, logLevel: 'silent', dashboard: false } as const;
       await expect(startEmbeddedCollector({ ...options, mode: 'audit' })).rejects.toThrow(/needs auditKey/);
+      await expect(startEmbeddedCollector({ ...options, rawRetentionDays: 120 })).rejects.toThrow(
+        /rawRetentionDays must be a whole number of days from 7 to 90/,
+      );
       const headless = await startEmbeddedCollector({
         ...options,
         mode: 'audit',
         auditKey: Buffer.alloc(32, 3).toString('base64'),
+        rawRetentionDays: 14,
       });
       try {
         expect(await (await fetch(`${headless.url}/`)).json()).toEqual({
@@ -266,7 +270,10 @@ describe('embedded collector (PGlite)', () => {
         const get = (path: string, key: string) =>
           fetch(`${headless.url}${path}`, { headers: { authorization: `Bearer ${key}` } });
         // Audit mode without a Settings page to choose it in, read without a Discord sign-in.
-        expect(await (await get('/v1/meta', SECRETS.readKey)).json()).toMatchObject({ mode: 'audit' });
+        expect(await (await get('/v1/meta', SECRETS.readKey)).json()).toMatchObject({
+          mode: 'audit',
+          rawRetentionDays: 14,
+        });
         const log = await get('/v1/audit/log', SECRETS.activityKey);
         expect(log.status).toBe(200);
         expect(await log.json()).toEqual({ rows: [], nextBefore: null });

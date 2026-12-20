@@ -328,6 +328,9 @@ select {
   background: var(--surface-1);
   color: var(--text-primary);
 }
+input[readonly] {
+  background: var(--surface-2);
+}
 .segmented {
   display: inline-flex;
   flex: none;

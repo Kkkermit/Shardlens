@@ -6,7 +6,7 @@
  * background jobs run in one of them at a time.
  */
 import { startCollector } from './app.js';
-import type { Config } from './env.js';
+import { type Config, RawRetentionDays } from './env.js';
 import { inProcessFetch } from './in-process-fetch.js';
 import { SignInLinks } from './security/sign-in-links.js';
 import { MONGODB_URL, openMongo } from './storage/mongodb/connect.js';
@@ -55,6 +55,11 @@ export interface MongoCollectorOptions {
   mode?: 'privacy' | 'audit' | undefined;
   /** 32 random bytes, base64, to allow audit mode. Kept out of MongoDB on purpose: set it from your environment. */
   auditKey?: string | undefined;
+  /**
+   * Days single events are kept, 7 to 90, instead of the dashboard's Settings (default 35). Fewer days take less space
+   * and fewer deletes; charts by hour and day are kept regardless.
+   */
+  rawRetentionDays?: number | undefined;
   /** Your application's public key, to receive Discord webhook events (needs a public HTTPS `dashboard`). */
   discordPublicKey?: string | undefined;
   /**
@@ -102,6 +107,9 @@ function checkOptions(options: MongoCollectorOptions, envSettingsKey: string | u
     throw new Error('Shardlens: appId must be your Discord application ID');
   }
   if (options.mode === 'audit' && !options.auditKey) throw new Error("Shardlens: mode 'audit' needs auditKey");
+  if (options.rawRetentionDays !== undefined && !RawRetentionDays.safeParse(options.rawRetentionDays).success) {
+    throw new Error('Shardlens: rawRetentionDays must be a whole number of days from 7 to 90');
+  }
   for (const [name, key] of [
     ['auditKey', options.auditKey],
     ['settingsKey', options.settingsKey],
@@ -156,6 +164,7 @@ export async function startMongoCollector(options: MongoCollectorOptions): Promi
       ingestKey: undefined,
       readKey: undefined,
       mode: options.mode,
+      rawRetentionDays: options.rawRetentionDays,
       dashboard: dashboard !== undefined,
       extraAdmins: [...(dashboard?.extraAdmins ?? [])],
       trustProxy: dashboard?.trustProxy ?? false,

@@ -59,6 +59,14 @@ export function postgresApps(db: Db): AppStorage {
       return (changed.rowCount ?? 0) > 0;
     },
 
+    async setRawRetentionDays(appId, days) {
+      const changed = await db.query(
+        'UPDATE apps SET raw_retention_days = $2 WHERE app_id = $1 AND raw_retention_days <> $2',
+        [appId, days],
+      );
+      return (changed.rowCount ?? 0) > 0;
+    },
+
     async meta(appId) {
       const res = await db.query<AppMeta>(
         `SELECT a.app_id::text AS "appId", coalesce(nullif(a.name, ''), i.name, 'Your bot') AS name, a.mode,

@@ -2,7 +2,7 @@ import { MAX_EVENT_WEIGHT, Snowflake } from '@shardlens/schema';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { isDiscordWebhookUrl, maskStoredWebhook, postToDiscordWebhook } from '../discord-webhook.js';
-import { dashboardUrl } from '../env.js';
+import { dashboardUrl, RawRetentionDays } from '../env.js';
 import { UNREADABLE_WEBHOOK } from '../jobs/alerts.js';
 import { TimeZoneName } from '../query/spec.js';
 import { auditCipher } from '../security/crypto.js';
@@ -23,7 +23,7 @@ export const SettingsPatch = z
   .object({
     // Not `TimeZone.optional()`: its default would reset the zone to UTC on every save that leaves it out.
     timezone: TimeZoneName.optional(),
-    rawRetentionDays: z.number().int().min(7).max(90).optional(),
+    rawRetentionDays: RawRetentionDays.optional(),
     /** Hard maximum 90 days: larger values are rejected, not clamped. */
     auditRetentionDays: z.number().int().min(1).max(90).optional(),
     mode: z.enum(['privacy', 'audit']).optional(),
@@ -109,6 +109,7 @@ async function readSettings(deps: Deps, appId: string) {
     badges: s.badges ?? [],
     auditKeyConfigured: deps.config.auditKey !== undefined,
     modeSetByEnvironment: deps.config.mode !== undefined,
+    rawRetentionDaysSetByEnvironment: deps.config.rawRetentionDays !== undefined,
   };
 }
 
@@ -129,6 +130,14 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps): Promise<voi
       return reply.code(409).send({
         error: 'mode_set_by_environment',
         message: 'The mode is set by SHARDLENS_MODE on the collector (or `mode` of an embedded one). Change it there.',
+      });
+    }
+    const fixedDays = deps.config.rawRetentionDays;
+    if (patch.rawRetentionDays !== undefined && fixedDays !== undefined && patch.rawRetentionDays !== fixedDays) {
+      return reply.code(409).send({
+        error: 'raw_retention_set_by_environment',
+        message:
+          "How long raw events are kept is set by SHARDLENS_RAW_RETENTION_DAYS on the collector (or `rawRetentionDays` in the bot's code). Change it there.",
       });
     }
     if (patch.mode === 'audit' && !deps.config.auditKey) {

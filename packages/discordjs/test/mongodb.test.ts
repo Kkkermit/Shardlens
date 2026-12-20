@@ -56,20 +56,25 @@ describe('the mongodb option', () => {
     expect(fake.close).toHaveBeenCalledOnce();
   });
 
-  it('passes audit mode on, and logs the dashboard sign-in link when this process serves it', async () => {
+  it('passes audit mode and the mongodb options on, and logs the dashboard sign-in link when this process serves it', async () => {
     const client = botClient();
     client.application = { id: APP_ID };
     const fake = fakeModule('http://localhost:8080');
     const logger = { info: vi.fn(), warn: vi.fn() };
     const collector = new MongoDBCollector(
       asClient(client),
-      { ...settings, auditKey: 'k', dashboard: { port: 8080 } },
+      { ...settings, auditKey: 'k', dashboard: { port: 8080 }, rawRetentionDays: 14 },
       'audit',
       logger,
       async () => fake.module,
     );
     await collector.fetch('http://localhost/v1/config');
-    expect(fake.starts[0]).toMatchObject({ mode: 'audit', auditKey: 'k', dashboard: { port: 8080 } });
+    expect(fake.starts[0]).toMatchObject({
+      mode: 'audit',
+      auditKey: 'k',
+      dashboard: { port: 8080 },
+      rawRetentionDays: 14,
+    });
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('http://localhost:8080/auth/link/token'));
     expect(logger.warn).not.toHaveBeenCalled();
     await collector.close();
