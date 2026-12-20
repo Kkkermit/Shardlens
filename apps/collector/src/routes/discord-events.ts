@@ -110,7 +110,7 @@ export async function discordEventRoutes(app: FastifyInstance, deps: Deps): Prom
       const mode = (await deps.store.apps.get(appId))?.mode;
       await recordDelivery(item, event.type, at, {
         integrationType: typeof data.integration_type === 'number' ? data.integration_type : null,
-        userHash: hash?.bytes,
+        userHash: hash,
         actor: audit && mode === 'audit' && user.success ? audit.encrypt(user.data.id) : null,
         guildId: guild.success ? guild.data : null,
         scopes: Array.isArray(data.scopes) ? data.scopes.filter((s) => typeof s === 'string').slice(0, 20) : null,
@@ -131,12 +131,12 @@ export async function discordEventRoutes(app: FastifyInstance, deps: Deps): Prom
         skuId: e.data.sku_id,
         entitlementType: e.data.type,
         owner: e.data.guild_id ? 'guild' : 'user',
-        userHash: hash?.bytes ?? null,
+        userHash: hash ?? null,
         guildId: e.data.guild_id ?? null,
         startsAt: e.data.starts_at ? new Date(e.data.starts_at) : null,
         endsAt: e.data.ends_at ? new Date(e.data.ends_at) : null,
       });
-      await recordDelivery(item, event.type, at, { userHash: hash?.bytes, guildId: e.data.guild_id });
+      await recordDelivery(item, event.type, at, { userHash: hash, guildId: e.data.guild_id });
     }
   };
 

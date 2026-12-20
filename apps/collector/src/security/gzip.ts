@@ -4,7 +4,7 @@ import { MAX_DECOMPRESSED_BYTES } from '@shardlens/schema';
 
 const gunzipAsync = promisify(gunzip);
 
-/** Gunzips off the event loop. Rejects with a `RangeError` past `maxBytes` (the gzip-bomb guard). */
-export function gunzipBounded(body: Buffer, maxBytes: number = MAX_DECOMPRESSED_BYTES): Promise<Buffer> {
-  return gunzipAsync(body, { maxOutputLength: maxBytes });
+/** Gunzips off the event loop. Rejects with a `RangeError` past `MAX_DECOMPRESSED_BYTES` (the gzip-bomb guard). */
+export function gunzipBounded(body: Buffer): Promise<Buffer> {
+  return gunzipAsync(body, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
 }

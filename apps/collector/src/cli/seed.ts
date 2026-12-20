@@ -289,7 +289,6 @@ async function main() {
     premium: rand() < 0.06,
   }));
 
-  const ticketMessages: { id: string; ts: number }[] = [];
   for (let day = 0; day < 30; day++) {
     const dayStart = start + day * DAY;
     const weekday = new Date(dayStart).getUTCDay();
@@ -386,7 +385,6 @@ async function main() {
       );
 
       if (cmd.name === 'ticket' && sub === 'open') {
-        ticketMessages.push({ id, ts });
         if (rand() < 0.8) {
           const clickTs = Math.round(Math.min(now - 30_000, ts + lognormal(600_000, 1)));
           await pushUser(
