@@ -135,7 +135,6 @@ function checkedTransport(options: ShardlensClientOptions): Transport {
   // Looked up on every call, so a `fetch` patched in later (a test, an instrumentation library) is the one used.
   const send: typeof fetch = options.fetch ?? ((input, init) => fetch(input, init));
   const authorization = `Bearer ${key}`;
-  // Redirects aren't followed: one drops the key or, on some runtimes, hands it to another host.
 
   const unreachable = (cause: unknown) =>
     new ShardlensClientError(`Could not reach the collector at ${base.origin}.`, { status: 0, code: 'network', cause });
@@ -154,6 +153,7 @@ function checkedTransport(options: ShardlensClientOptions): Transport {
       code: 'invalid_response',
     });
 
+  // Neither kind of request follows a redirect: one drops the key or, on some runtimes, hands it to another host.
   return {
     unreachable,
 

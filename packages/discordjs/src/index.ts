@@ -555,7 +555,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       count(name, error);
     }
   };
-  /** `thrown` is set when the handler threw, even if what it threw was `undefined`. */
+  /** `threw` is set when the handler threw, even if what it threw was `undefined`. */
   const handlerEnd = (name: string, interaction: unknown, ms: unknown, threw?: { error: unknown }) => {
     try {
       if (!isInteraction(interaction)) return;

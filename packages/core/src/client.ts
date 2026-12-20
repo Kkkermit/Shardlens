@@ -971,8 +971,7 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
     // After shutdown every request is aborted at once: trying would only report an outage that isn't one.
     if (this.#disabled || this.#stopped) return;
     this.#drainPendingSalt();
-    // The collector is unreachable (no settings yet, or backing off): move what memory can't comfortably hold to the
-    // spool.
+    // Nothing can be sent (no settings yet, or backing off): spill what memory can't comfortably hold to the spool.
     if (!this.#config || Date.now() < this.#retryAt || !(await this.#replaySpool())) {
       await this.#spill(false);
       return;

@@ -255,7 +255,7 @@ export async function init(opts: {
   }
 }
 
-/** Writes a file only its owner can read. `mode` applies only to new files, so a replaced one is tightened too. */
+/** Writes a file only its owner can read: mode 600 whatever the umask, also where it replaces an existing file. */
 async function writeSecret(path: string, content: string): Promise<void> {
   // Renamed into place, so an interrupted run never leaves an existing .env half written.
   const temporary = `${path}.${randomBytes(6).toString('hex')}.tmp`;

@@ -3,7 +3,7 @@ import type { Actor } from '@shardlens/schema';
 import { PermissionFlagsBits, type PermissionsBitField, type User } from 'discord.js';
 import type { ShardlensOptions } from './options.js';
 
-/**
+/*
  * What interactions and message commands both record about who ran them and with which options. One copy, because
  * each line decides what leaves the bot.
  */
