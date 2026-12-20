@@ -59,11 +59,12 @@ const MINUTE_SOURCES: readonly string[] = [
           shardlens_hist_sum(hist)
      FROM rest_calls WHERE ts >= $1 AND ts < $2
     GROUP BY app_id, 2, method, route, status`,
+  // Each REST window carries all four counts, mostly zero: a zero adds rows and nothing else.
   `SELECT app_id, date_trunc($3, ts), 'rest.invalid', jsonb_build_object('status', s.status),
           sum(s.n), 0, NULL::double precision, NULL::double precision, NULL::integer[]
      FROM rest_invalid,
           LATERAL (VALUES ('401', count401), ('403', count403), ('429', count429), ('429_shared', shared429)) AS s(status, n)
-    WHERE ts >= $1 AND ts < $2
+    WHERE ts >= $1 AND ts < $2 AND s.n > 0
     GROUP BY app_id, 2, s.status`,
   `SELECT app_id, date_trunc($3, ts), 'rest.ratelimits', jsonb_build_object('scope', scope, 'route', route),
           count(*), sum(retry_after), min(retry_after), max(retry_after), NULL::integer[]
@@ -93,12 +94,29 @@ const MINUTE_SOURCES: readonly string[] = [
     GROUP BY app_id, 2, name`,
 ];
 
-const UPSERT = `ON CONFLICT (app_id, metric, dims_hash, bucket) DO UPDATE
-  SET dims = EXCLUDED.dims, count = EXCLUDED.count, sum = EXCLUDED.sum, min = EXCLUDED.min, max = EXCLUDED.max,
-      hist = EXCLUDED.hist`;
-
 type Grain = 'minute' | 'hour' | 'day';
 const GRAIN_TABLE: Record<Grain, string> = { minute: 'rollup_1m', hour: 'rollup_1h', day: 'rollup_1d' };
+
+/*
+ * Most of each run's window is what the previous run already wrote. Updating a row to the values it holds still writes
+ * a new row version (WAL, index entries, a dead row for vacuum), and an upsert locks the row it conflicts with, which
+ * writes too, even when its WHERE then skips the update. So a recomputed row `s` that matches the stored one is left
+ * out before the INSERT, and one that reaches it is updated only if a figure differs (another run may have written it
+ * in between).
+ *
+ * The stored row is looked up by a subquery per row, not a join: as an anti-join the planner may read the whole table
+ * (all of `rollup_1h`, every minute) where a primary-key probe per row reads a few pages.
+ */
+const CHANGED = (table: string) => `(
+  SELECT (o.dims, o.count, o.sum, o.min, o.max, o.hist) IS NOT DISTINCT FROM (s.dims, s.count, s.sum, s.min, s.max, s.hist)
+    FROM ${table} o WHERE (o.app_id, o.metric, o.dims_hash, o.bucket) = (s.app_id, s.metric, s.dims_hash, s.bucket)
+) IS NOT TRUE`;
+/** For an `INSERT INTO <rollup table> AS r`. */
+const UPSERT = `ON CONFLICT (app_id, metric, dims_hash, bucket) DO UPDATE
+  SET dims = EXCLUDED.dims, count = EXCLUDED.count, sum = EXCLUDED.sum, min = EXCLUDED.min, max = EXCLUDED.max,
+      hist = EXCLUDED.hist
+  WHERE (r.dims, r.count, r.sum, r.min, r.max, r.hist)
+        IS DISTINCT FROM (EXCLUDED.dims, EXCLUDED.count, EXCLUDED.sum, EXCLUDED.min, EXCLUDED.max, EXCLUDED.hist)`;
 
 /** Statements that failed on their data, as `metric grain from–to`. */
 type Skipped = string[];
@@ -124,10 +142,11 @@ async function rollupFromRaw(db: Db, grain: Grain, from: Date, to: Date, skipped
   for (const [i, source] of MINUTE_SOURCES.entries()) {
     await isolated(skipped, `source ${i} by ${grain} ${span(from, to)}`, () =>
       db.query(
-        `INSERT INTO ${GRAIN_TABLE[grain]} (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
-         SELECT s.app_id, s.bucket, s.metric, sha256(convert_to(s.dims::text, 'UTF8')), s.dims,
-                s.count, s.sum, s.min, s.max, s.hist
-           FROM (${source}) AS s(app_id, bucket, metric, dims, count, sum, min, max, hist)
+        `INSERT INTO ${GRAIN_TABLE[grain]} AS r (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
+         SELECT s.app_id, s.bucket, s.metric, s.dims_hash, s.dims, s.count, s.sum, s.min, s.max, s.hist
+           FROM (SELECT *, sha256(convert_to(dims::text, 'UTF8')) AS dims_hash
+                   FROM (${source}) AS q(app_id, bucket, metric, dims, count, sum, min, max, hist)) AS s
+          WHERE ${CHANGED(GRAIN_TABLE[grain])}
          ${UPSERT}`,
         [from, to, grain],
       ),
@@ -139,11 +158,13 @@ async function cascade(db: Db, grain: 'hour' | 'day', from: Date, to: Date, skip
   const table = grain === 'hour' ? 'rollup_1h' : 'rollup_1d';
   await isolated(skipped, `minutes into ${grain}s ${span(from, to)}`, () =>
     db.query(
-      `INSERT INTO ${table} (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
-       SELECT app_id, date_trunc('${grain}', bucket), metric, dims_hash, (array_agg(dims))[1],
-              sum(count), sum(sum), min(min), max(max), shardlens_hist_sum(hist)
-         FROM rollup_1m WHERE bucket >= $1 AND bucket < $2
-        GROUP BY app_id, date_trunc('${grain}', bucket), metric, dims_hash
+      `INSERT INTO ${table} AS r (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
+       SELECT * FROM (
+         SELECT app_id, date_trunc('${grain}', bucket) AS bucket, metric, dims_hash, (array_agg(dims))[1] AS dims,
+                sum(count) AS count, sum(sum) AS sum, min(min) AS min, max(max) AS max, shardlens_hist_sum(hist) AS hist
+           FROM rollup_1m WHERE bucket >= $1 AND bucket < $2
+          GROUP BY app_id, date_trunc('${grain}', bucket), metric, dims_hash) AS s
+        WHERE ${CHANGED(table)}
        ${UPSERT}`,
       [from, to],
     ),
@@ -275,7 +296,9 @@ export async function runUniques(db: Db, appId?: string, onlyPeriod?: string, fi
         GROUP BY u.app_id, u.day, u.scope, u.scope_key
        ON CONFLICT (app_id, grain, start_day, scope, scope_key) DO UPDATE
          SET users = EXCLUDED.users, new_users = EXCLUDED.new_users, final = EXCLUDED.final
-         WHERE NOT unique_counts.final`,
+         WHERE NOT unique_counts.final
+           AND (unique_counts.users, unique_counts.new_users, unique_counts.final)
+               IS DISTINCT FROM (EXCLUDED.users, EXCLUDED.new_users, EXCLUDED.final)`,
       params,
     );
     const start = new Date(bounds.start).toISOString().slice(0, 10);
@@ -289,18 +312,20 @@ export async function runUniques(db: Db, appId?: string, onlyPeriod?: string, fi
        HAVING date_trunc('week', day)::date >= $4::date AND date_trunc('week', day)::date + 7 <= $5::date
        ON CONFLICT (app_id, grain, start_day, scope, scope_key) DO UPDATE
          SET users = EXCLUDED.users, final = EXCLUDED.final
-         WHERE NOT unique_counts.final`,
+         WHERE NOT unique_counts.final
+           AND (unique_counts.users, unique_counts.final) IS DISTINCT FROM (EXCLUDED.users, EXCLUDED.final)`,
       [...params, start, end],
     );
-    // Whole period, every scope (start_day = first day of the period).
+    // Whole period, by the scopes ingest writes (older versions also wrote `locale` and `install`, which nothing reads).
     await db.query(
       `INSERT INTO unique_counts (app_id, grain, start_day, scope, scope_key, users, new_users, final)
        SELECT app_id, 'month', $4::date, scope, scope_key, count(DISTINCT user_hash), 0, $3
-         FROM uniques WHERE app_id = $1 AND period = $2
+         FROM uniques WHERE app_id = $1 AND period = $2 AND scope IN ('global', 'command', 'guild')
         GROUP BY app_id, scope, scope_key
        ON CONFLICT (app_id, grain, start_day, scope, scope_key) DO UPDATE
          SET users = EXCLUDED.users, final = EXCLUDED.final
-         WHERE NOT unique_counts.final`,
+         WHERE NOT unique_counts.final
+           AND (unique_counts.users, unique_counts.final) IS DISTINCT FROM (EXCLUDED.users, EXCLUDED.final)`,
       [...params, start],
     );
   }

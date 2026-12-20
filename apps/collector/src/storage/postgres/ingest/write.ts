@@ -9,6 +9,7 @@ import {
   OUTCOME,
   parseUserHash,
 } from '../../../ingest/codes.js';
+import { type CommandRun, ServerActivity } from '../../../ingest/server-activity.js';
 import { LATE_MS } from '../../rollup-windows.js';
 import type { IngestContext, IngestItem, IngestStorage, SealedActor, WriteResult } from '../../store.js';
 import { ensureUniquesPartition } from '../partitions.js';
@@ -112,7 +113,12 @@ async function writeEachEvent(tx: Tx, ctx: IngestContext, items: readonly Ingest
  * Writes one validated batch in the caller's transaction. Every insert is idempotent (`ON CONFLICT DO NOTHING` on the
  * UUIDv7 event ID), so a retried batch is counted once.
  */
-export async function writeEvents(tx: Tx, ctx: IngestContext, items: readonly IngestItem[]): Promise<WriteResult> {
+export async function writeEvents(
+  tx: Tx,
+  ctx: IngestContext,
+  items: readonly IngestItem[],
+  serverActivity?: ServerActivity,
+): Promise<WriteResult> {
   const result: WriteResult = { accepted: 0, duplicates: 0, rejected: [], stored: new Set() };
   const dirty = new Set<number>();
   const markLate = (ts: number) => {
@@ -131,8 +137,7 @@ export async function writeEvents(tx: Tx, ctx: IngestContext, items: readonly In
   const interactionRows: unknown[][] = [];
   /** By primary key, so each row is inserted once and in key order (see the insert). */
   const uniqueRows = new Map<string, unknown[]>();
-  const commandGuilds: string[] = [];
-  const commandTimes: Date[] = [];
+  const commandRuns: CommandRun[] = [];
   const errorRows: unknown[][] = [];
   const restRows: unknown[][] = [];
   const invalidRows: unknown[][] = [];
@@ -151,8 +156,8 @@ export async function writeEvents(tx: Tx, ctx: IngestContext, items: readonly In
   const ordered: IngestItem[] = [];
 
   /**
-   * One run's unique-user rows (everyone, the command, the server, plus `extra` scopes) and, unless it was autocomplete,
-   * the server's first and last activity.
+   * One run's unique-user rows: everyone, the command and the server, the scopes the dashboard counts users by.
+   * Unless it was autocomplete, also the server's first and last activity.
    */
   const countRun = (
     user: { period: string; bytes: Buffer },
@@ -160,13 +165,11 @@ export async function writeEvents(tx: Tx, ctx: IngestContext, items: readonly In
     command: string | undefined,
     guild: string | undefined,
     activity: boolean,
-    extra: readonly [string, string][],
   ) => {
     const day = ts.toISOString().slice(0, 10);
     const scopes: [string, string][] = [['global', '*']];
     if (command) scopes.push(['command', command]);
     if (guild) scopes.push(['guild', guild]);
-    scopes.push(...extra);
     const hash = user.bytes.toString('hex');
     for (const [scope, key] of scopes) {
       uniqueRows.set(`${user.period}\0${scope}\0${key}\0${day}\0${hash}`, [
@@ -178,10 +181,7 @@ export async function writeEvents(tx: Tx, ctx: IngestContext, items: readonly In
         user.bytes,
       ]);
     }
-    if (guild && activity) {
-      commandGuilds.push(guild);
-      commandTimes.push(ts);
-    }
+    if (guild && activity) commandRuns.push({ guild, ts });
   };
 
   /** Who ran a command, already encrypted: only in audit mode, within audit retention. */
@@ -258,9 +258,7 @@ export async function writeEvents(tx: Tx, ctx: IngestContext, items: readonly In
           e.weight,
         ]);
         const command = e.kind === 'autocomplete' ? undefined : e.command;
-        const extra: [string, string][] = [['locale', e.locale]];
-        if (e.install) extra.push(['install', e.install]);
-        countRun(user, ts, command, e.guild, e.kind !== 'autocomplete', extra);
+        countRun(user, ts, command, e.guild, e.kind !== 'autocomplete');
         audit(actor, e, ts, KIND[e.kind], e.customId, e.ackMs);
         break;
       }
@@ -309,7 +307,7 @@ export async function writeEvents(tx: Tx, ctx: IngestContext, items: readonly In
           e.shard ?? null,
           e.weight,
         ]);
-        countRun(user, ts, e.command, e.guild, true, []);
+        countRun(user, ts, e.command, e.guild, true);
         audit(actor, e, ts, KIND.message_command, undefined, undefined);
         break;
       }
@@ -594,7 +592,8 @@ export async function writeEvents(tx: Tx, ctx: IngestContext, items: readonly In
     }
   }
 
-  if (commandTimes.length > 0) {
+  const runs = serverActivity ? serverActivity.due(ctx.appId, commandRuns) : commandRuns;
+  if (runs.length > 0) {
     // By time, as a batch isn't in event order: commands before a removal in the same batch count, later ones are a
     // user install used in a server the bot has left.
     await tx.query(
@@ -607,8 +606,10 @@ export async function writeEvents(tx: Tx, ctx: IngestContext, items: readonly In
               WHERE k.left_at IS NULL OR c.ts <= k.left_at
               GROUP BY c.guild_id) v
        WHERE g.app_id = $1 AND g.guild_id = v.guild_id`,
-      [ctx.appId, commandGuilds, commandTimes],
+      [ctx.appId, runs.map((r) => r.guild), runs.map((r) => r.ts)],
     );
+    // Before the commit: if it fails, a server's activity can lag by the minute until its next command.
+    serverActivity?.written(ctx.appId, runs);
   }
 
   if (dirty.size > 0) {
@@ -695,8 +696,9 @@ async function applyAppInfo(tx: Tx, ctx: IngestContext, e: Extract<Event, { type
 }
 
 export function postgresIngest(db: Db): IngestStorage {
+  const serverActivity = new ServerActivity();
   return {
-    write: (ctx, items) => transaction(db, (tx) => writeEvents(tx, ctx, items)),
+    write: (ctx, items) => transaction(db, (tx) => writeEvents(tx, ctx, items, serverActivity)),
     writeEach: (ctx, items) => transaction(db, (tx) => writeEachEvent(tx, ctx, items)),
   };
 }

@@ -2,8 +2,7 @@ import type { Logger } from '@shardlens/core';
 import { Client, GatewayIntentBits } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createShardlens } from '../src/index.js';
-import { type CollectorModule, MongoDBCollector } from '../src/mongodb.js';
-import type { MongoDBOptions } from '../src/options.js';
+import { type CheckedMongoDBOptions, type CollectorModule, MongoDBCollector } from '../src/mongodb.js';
 import { APP_ID, settle } from './helpers.js';
 
 type Started = Parameters<CollectorModule['startMongoCollector']>[0];
@@ -35,7 +34,7 @@ interface Bot {
 }
 const botClient = (): Bot => ({ application: null });
 const asClient = (bot: Bot) => bot as unknown as Client;
-const settings: MongoDBOptions = { uri: 'mongodb://localhost:27017/bot' };
+const settings: CheckedMongoDBOptions = { uri: 'mongodb://localhost:27017/bot' };
 const quiet: Logger = { warn: () => undefined };
 
 describe('the mongodb option', () => {
@@ -56,20 +55,25 @@ describe('the mongodb option', () => {
     expect(fake.close).toHaveBeenCalledOnce();
   });
 
-  it('passes audit mode on, and logs the dashboard sign-in link when this process serves it', async () => {
+  it('passes audit mode and the mongodb options on, and logs the dashboard sign-in link when this process serves it', async () => {
     const client = botClient();
     client.application = { id: APP_ID };
     const fake = fakeModule('http://localhost:8080');
     const logger = { info: vi.fn(), warn: vi.fn() };
     const collector = new MongoDBCollector(
       asClient(client),
-      { ...settings, auditKey: 'k', dashboard: { port: 8080 } },
+      { ...settings, auditKey: 'k', dashboard: { port: 8080 }, rawRetentionDays: 14 },
       'audit',
       logger,
       async () => fake.module,
     );
     await collector.fetch('http://localhost/v1/config');
-    expect(fake.starts[0]).toMatchObject({ mode: 'audit', auditKey: 'k', dashboard: { port: 8080 } });
+    expect(fake.starts[0]).toMatchObject({
+      mode: 'audit',
+      auditKey: 'k',
+      dashboard: { port: 8080 },
+      rawRetentionDays: 14,
+    });
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('http://localhost:8080/auth/link/token'));
     expect(logger.warn).not.toHaveBeenCalled();
     await collector.close();
@@ -158,6 +162,21 @@ describe('the mongodb option', () => {
     await expect(collector.fetch('http://localhost/v1/config')).rejects.toThrow(
       '@shardlens/collector did not load: Unexpected token',
     );
+  });
+
+  it("samples gauges once a minute, unless told otherwise, as every write lands in the bot owner's database", async () => {
+    vi.useFakeTimers();
+    const windows = async (options: { gaugeIntervalMs?: number }) => {
+      const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+      const lens = createShardlens(client, { mongodb: settings, logger: quiet, ...options });
+      const before = lens.stats().queueDepth;
+      await vi.advanceTimersByTimeAsync(119_000);
+      const after = lens.stats().queueDepth;
+      await lens.shutdown({ timeoutMs: 10 });
+      return after - before;
+    };
+    expect(await windows({})).toBe(1);
+    expect(await windows({ gaugeIntervalMs: 30_000 })).toBe(3);
   });
 
   it('warns once, and only about the connection string, when it is missing or not MongoDB', () => {

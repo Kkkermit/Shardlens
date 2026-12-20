@@ -31,11 +31,13 @@ export function bearerToken(req: FastifyRequest): string | undefined {
 }
 
 const KEY_CACHE_MS = 60_000;
+/** Settings shows when a key was last used; a quarter of an hour is precise enough, and saves a write a minute. */
+const TOUCH_MS = 15 * 60_000;
 const MAX_CACHED_MISSES = 1_000;
 
 /**
  * Validates API keys by SHA-256 lookup (keys are 32 random bytes, so the hash is the identifier and nothing about the
- * key leaks from timing). Results are cached for a minute; `last_used_at` is written at most once a minute. Unknown
+ * key leaks from timing). Results are cached for a minute; `last_used_at` is written at most every 15 minutes. Unknown
  * keys are cached apart from known ones, so a flood of made-up keys can't push real keys out of the cache.
  */
 export class KeyStore {
@@ -73,7 +75,7 @@ export class KeyStore {
       this.#known.set(cacheKey, entry);
     }
     if (!allowed.includes(entry.auth.scope)) return undefined;
-    if (now - (this.#touched.get(entry.auth.keyId) ?? 0) > KEY_CACHE_MS) {
+    if (now - (this.#touched.get(entry.auth.keyId) ?? 0) > TOUCH_MS) {
       this.#touched.set(entry.auth.keyId, now);
       void this.#store.keys.touch(entry.auth.keyId).catch(() => undefined);
     }

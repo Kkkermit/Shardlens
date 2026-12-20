@@ -59,6 +59,9 @@ function countWrite(
   };
 }
 
+/** The scopes counted for the whole period: older versions also wrote `locale` and `install`, which nothing reads. */
+const COUNTED_SCOPES = ['global', 'command', 'guild'];
+
 /**
  * Unique-user counts for every salt whose secret is still there (or one app, or one period): per day with new users
  * (first day seen in the period), per ISO week wholly inside the period, and for the whole period.
@@ -126,7 +129,7 @@ export async function runUniques(m: Mongo, appId?: string, onlyPeriod?: string, 
         .toArray(),
       c.uniques
         .aggregate<{ _id: { s: string; k: string }; users: number }>([
-          { $match: of },
+          { $match: { ...of, '_id.scope': { $in: COUNTED_SCOPES } } },
           { $group: { _id: { s: '$_id.scope', k: '$_id.scopeKey', h: '$_id.userHash' } } },
           { $group: { _id: { s: '$_id.s', k: '$_id.k' }, users: { $sum: 1 } } },
         ])

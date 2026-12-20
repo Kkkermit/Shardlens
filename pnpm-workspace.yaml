@@ -34,6 +34,8 @@ overrides:
   # GHSA-3g3m-2fjr-6pw4 (fixed in glob 14.0.2), reached through testcontainers > archiver (tests only).
   # archiver-utils only calls glob.sync, which glob 14 still has.
   archiver-utils>glob: ^14.0.2
+  # GHSA-37g9-w4hg-h9qr (fixed in ws 8.23.0), reached through discord.js > @discordjs/ws.
+  ws@>=8.0.0 <8.23.0: ^8.23.3
 
 # Exact versions released too recently to pass pnpm's minimum-release-age check. Remove an entry once it is old enough.
 minimumReleaseAgeExclude:
