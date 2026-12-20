@@ -59,12 +59,16 @@ describe('MongoStore', () => {
   afterAll(() => backing?.close());
 
   describe('connection and set-up', () => {
-    it('caps its connection pool, unless the connection string sets one', async () => {
+    it('caps its connection pool and closes idle connections, unless the connection string says otherwise', async () => {
       const capped = await openMongo(backing.databaseUrl, 'test', { maxPoolSize: 5 });
-      const chosen = await openMongo(`${backing.databaseUrl}?maxPoolSize=3`, 'test', { maxPoolSize: 5 });
+      const chosen = await openMongo(`${backing.databaseUrl}?maxPoolSize=3&maxIdleTimeMS=5000`, 'test', {
+        maxPoolSize: 5,
+      });
       try {
         expect(capped.client.options.maxPoolSize).toBe(5);
+        expect(capped.client.options.maxIdleTimeMS).toBe(60_000);
         expect(chosen.client.options.maxPoolSize).toBe(3);
+        expect(chosen.client.options.maxIdleTimeMS).toBe(5_000);
       } finally {
         await Promise.all([capped.client.close(), chosen.client.close()]);
       }

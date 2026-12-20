@@ -11,3 +11,5 @@ Fewer database reads and writes for every batch the SDK sends:
 - On PostgreSQL, the unique-user job no longer rewrites counts that haven't changed.
 - Unique users are recounted every 15 minutes instead of 5. Each recount reads every unique-user row of the salt
   period, which grows all month.
+- On MongoDB, a connection idle for a minute is closed (each holds about a megabyte on the server), unless the
+  connection string sets `maxIdleTimeMS`.

@@ -39,7 +39,8 @@ connection string names (`mongodb+srv://…/mybot` uses `mybot`), or in a databa
 none. If your bot picks its database with a separate setting (mongoose's `dbName`, say), or its database user may use
 one database only, pass it too: `mongodb: { uri: process.env.MONGODB_URI, database: 'mybot' }`, and
 `npx shardlens dashboard --database mybot`. Shardlens opens at most 5 connections per process (10 while it serves the
-dashboard), beside your bot's own; a `maxPoolSize` in the connection string sets another limit.
+dashboard), beside your bot's own, and closes one that has been idle for a minute; `maxPoolSize` and `maxIdleTimeMS`
+in the connection string set other limits.
 
 ### Sharded bots
 
