@@ -2,7 +2,13 @@ import { cutText, redactSecrets, uuidv7 } from '@shardlens/core';
 import type { EventInput, GuildInfo } from '@shardlens/schema';
 import type { Client, Guild } from 'discord.js';
 import { totalShards } from './gateway.js';
-import { clampedInt, shardForGuild } from './util.js';
+import { clampedInt, SNOWFLAKE } from './values.js';
+
+/** Shard a guild lives on: `(guild_id >> 22) % shard_count`. */
+export function shardForGuild(guildId: string, shardCount: number): number | undefined {
+  if (!SNOWFLAKE.test(guildId) || !(shardCount >= 1)) return undefined;
+  return Number((BigInt(guildId) >> 22n) % BigInt(shardCount));
+}
 
 /** The guild's shard; falls back to `(id >> 22) % shardCount` when discord.js has none. */
 export function shardOf(g: Guild): number {

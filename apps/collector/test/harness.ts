@@ -34,7 +34,7 @@ interface StoreUnderTest {
 }
 
 /** Builds a store on a database of its own, migrated and empty. */
-export type StoreFactory = () => Promise<StoreUnderTest>;
+type StoreFactory = () => Promise<StoreUnderTest>;
 
 /** PostgreSQL in a container (16 by default: the oldest supported), migrated. */
 export const postgresStore: StoreFactory = async () => {

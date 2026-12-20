@@ -41,6 +41,7 @@ import {
   shardSnapshot,
 } from './guilds.js';
 import { InteractionTracker } from './interactions.js';
+import { LruMap } from './lru-map.js';
 import { describeMessageCommand, type MessageCommandInfo, type MessageCommandRun } from './message-commands.js';
 import { type CheckedMongoDBOptions, MongoDBCollector } from './mongodb.js';
 import type { MetricGroup, ShardlensOptions } from './options.js';
@@ -55,7 +56,7 @@ import {
   pingWindow,
 } from './runtime.js';
 import { FileSpool } from './spool.js';
-import { clampedInt, LruMap, SDK_NAME, SDK_VERSION, SNOWFLAKE } from './util.js';
+import { clampedInt, SNOWFLAKE } from './values.js';
 
 // Re-exported so typed custom events can be declared on this package, which the bot depends on: with pnpm and other
 // strict layouts `@shardlens/core` can't be resolved from the bot's own code.
@@ -63,7 +64,11 @@ export type { CustomEvents, ShardlensExporter } from '@shardlens/core';
 export type { MessageCommandInfo, MessageCommandRun } from './message-commands.js';
 export type { MetricGroup, MongoDBOptions, ShardlensOptions } from './options.js';
 export { createPrivacyCommand, type PrivacyCommand, type PrivacyCommandOptions } from './privacy-command.js';
-export { normaliseRoute } from './util.js';
+export { normaliseRoute } from './route.js';
+
+declare const __SDK_VERSION__: string | undefined;
+const SDK_NAME = '@shardlens/discordjs';
+const SDK_VERSION: string = typeof __SDK_VERSION__ === 'string' ? __SDK_VERSION__ : '0.0.0-dev';
 
 const GAUGE_INTERVAL_MS = 30_000;
 const MIN_GAUGE_INTERVAL_MS = 10_000;
@@ -261,13 +266,15 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     warn('spool', "Shardlens: spool must be { dir: './shardlens-spool' }; events are kept in memory only.");
   }
 
-  const inBot = mongoDBSettings(options, warn);
-  const collector = inBot ? new MongoDBCollector(client, inBot, options.mode, options.logger ?? console) : undefined;
+  const mongodb = mongoDBSettings(options, warn);
+  const collector = mongodb
+    ? new MongoDBCollector(client, mongodb, options.mode, options.logger ?? console)
+    : undefined;
 
   // Core counts what it could not spool (`spool_full`) but can't see what the spool later evicts at its size cap.
   let spoolEvicted = 0;
   const transport = new ShardlensClient<EventInput>({
-    // In-bot, requests are answered in this process: the URL and key only pass core's checks, and the collector
+    // With MongoDB, requests are answered in this process: the URL and key only pass core's checks, and the collector
     // signs requests in with its own ingest key.
     endpoint: collector ? 'http://localhost' : options.endpoint,
     apiKey: collector ? 'slk_ingest_in_process' : options.apiKey,
@@ -363,7 +370,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       restHooks = installRestHooks(client, {
         tracker,
         enqueue: (event, priority) => {
-          if (!disabled.has('rest') || event.type === 'interaction') enqueue(event, priority);
+          if (!disabled.has('rest')) enqueue(event, priority);
         },
         count,
         safe,
@@ -383,7 +390,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     if (window) transport.enqueue(window, 1, { to: 'exporters' });
   };
   /** What `flush()` and `shutdown()` send first: every REST call counted so far. */
-  const sendRestWindow = () => {
+  const flushRestWindows = () => {
     sendRestWindows(true);
     exportRecentRest();
   };
@@ -637,7 +644,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       count(name, error);
     }
   };
-  /** `thrown` is set when the handler threw, even if what it threw was `undefined`. */
+  /** `threw` is set when the handler threw, even if what it threw was `undefined`. */
   const handlerEnd = (name: string, interaction: unknown, ms: unknown, threw?: { error: unknown }) => {
     try {
       if (!isInteraction(interaction)) return;
@@ -664,7 +671,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       unlistenShards?.();
       loop?.disable();
       tracker?.flushPending();
-      sendRestWindow();
+      flushRestWindows();
       restHooks?.uninstall();
     } catch (error) {
       count('shutdown', error);
@@ -782,7 +789,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
 
     flush() {
       try {
-        sendRestWindow();
+        flushRestWindows();
       } catch (error) {
         count('flush', error);
       }

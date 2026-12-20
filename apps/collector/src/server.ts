@@ -181,10 +181,10 @@ export async function buildServer(deps: Deps): Promise<FastifyInstance> {
     return reply.code(500).send({ error: 'internal', requestId: req.id });
   });
 
-  // Ingest and the webhook receiver replace the JSON parser (they need the raw body), so every group of routes gets
-  // its own encapsulated scope.
   // Shared by ingest, which reads it for every batch, and the settings route, which forgets an app it changed.
   const appState = new AppStateCache(deps.store);
+  // Ingest and the webhook receiver replace the JSON parser (they need the raw body), so every group of routes gets
+  // its own encapsulated scope.
   await app.register(async (scope) => ingestRoutes(scope, deps, appState));
   await app.register(async (scope) => apiRoutes(scope, deps));
   await app.register(async (scope) => authRoutes(scope, deps));

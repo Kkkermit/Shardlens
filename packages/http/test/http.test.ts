@@ -251,7 +251,10 @@ describe('createShardlensHttp', () => {
       ctx,
     );
     await ctx.settle();
-    const [opened, clicked] = collector.events('interaction');
+    // By kind, not by position: each event waits for its user hash, and two hashes can finish in either order.
+    const opened = collector.events('interaction').find((e) => e.kind === 'chat_input');
+    const clicked = collector.events('interaction').find((e) => e.kind === 'button');
+    expect(collector.events('interaction')).toHaveLength(2);
     expect(opened).toMatchObject({ kind: 'chat_input', responseType: 9, customId: 'feedback:*' });
     // A component keeps its own ID.
     expect(clicked).toMatchObject({ kind: 'button', responseType: 9, customId: 'report:open' });

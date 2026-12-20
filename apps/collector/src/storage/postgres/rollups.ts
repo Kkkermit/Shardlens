@@ -1,6 +1,7 @@
 import type { Db } from '../../db.js';
 import { COMMAND_KINDS_SQL } from '../../ingest/codes.js';
 import { periodBounds } from '../periods.js';
+import { MAX_DIRTY_SPAN_MS, mergeWindows, minuteRollupFloor, recentWindow } from '../rollup-windows.js';
 
 /**
  * Minute rollups, recomputed from raw rows with upserts so re-running a window never double-counts.
@@ -174,31 +175,6 @@ const floorTo = (ms: number, step: number) => Math.floor(ms / step) * step;
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
-/** Most late-event history one run recomputes; the rest stays dirty for the next run. */
-const MAX_DIRTY_SPAN_MS = 6 * HOUR;
-/**
- * Ingest marks an event's minute dirty only when it arrives more than 2 minutes late (`LATE_MS` in ingest/write.ts).
- * Anything newer must be inside the next run's recent window, however long after its arrival that run starts.
- */
-const NOT_MARKED_MS = 2 * MINUTE;
-/** Every run recomputes at least this much recent history, whether or not anything was marked. */
-const RECENT_MS = 5 * MINUTE;
-/** A recent window never reaches further back than this; older history relies on dirty marks. */
-const MAX_RECENT_MS = HOUR;
-
-function mergeWindows(windows: [number, number][]): [number, number][] {
-  const sorted = [...windows].sort((a, b) => a[0] - b[0]);
-  const out: [number, number][] = [];
-  for (const [from, to] of sorted) {
-    const last = out.at(-1);
-    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
-    else out.push([from, to]);
-  }
-  return out;
-}
-
-/** Minute rollups are kept 14 days; their partitions start at this day boundary. */
-const MINUTE_RETENTION_DAYS = 13;
 
 /** The longest raw retention of any app: raw partitions are shared, so they are kept that long. */
 export async function rawRetentionDays(db: Db): Promise<number> {
@@ -220,7 +196,7 @@ export async function backfillRollups(
   skipped?: Skipped,
 ): Promise<void> {
   const keepRaw = rawDays ?? (await rawRetentionDays(db));
-  const minuteFloor = floorTo(now.getTime(), DAY) - MINUTE_RETENTION_DAYS * DAY;
+  const minuteFloor = minuteRollupFloor(now);
   const rawFloor = floorTo(now.getTime(), DAY) - (keepRaw - 1) * DAY;
   const start = from.getTime();
   const end = to.getTime();
@@ -246,9 +222,8 @@ export async function backfillRollups(
 /**
  * The every-minute rollup run: recent minutes plus minutes marked dirty by late events (merged into ranges and capped
  * per run), then the hours and days they belong to, so hourly and daily charts are at most a minute behind.
+ * `since` is when the previous run started ({@link recentWindow}).
  *
- * The recent window reaches back to before the previous run started (`since`), less the age at which ingest starts
- * marking events late, so an event that wasn't marked is always inside some run's window, even when runs fall behind.
  * Dirty marks are taken at the start: a late event committed while this run works marks its minute again for the
  * next run, instead of having its mark deleted by this one. Marks of a run that fails are put back.
  */
@@ -257,9 +232,7 @@ export async function runRollups(
   now = new Date(),
   opts: { since?: Date | undefined } = {},
 ): Promise<{ windows: number; skipped: string[] }> {
-  const end = floorTo(now.getTime(), MINUTE) + MINUTE;
-  const sinceFrom = opts.since ? floorTo(opts.since.getTime() - NOT_MARKED_MS, MINUTE) : end;
-  const recentFrom = Math.max(end - MAX_RECENT_MS, Math.min(end - RECENT_MS, sinceFrom));
+  const { from: recentFrom, end } = recentWindow(now, opts.since);
   const claimed = await db.query<{ app_id: string; bucket: Date }>(
     `DELETE FROM dirty_buckets WHERE bucket IN (
        SELECT DISTINCT bucket FROM dirty_buckets WHERE bucket < $1 ORDER BY bucket LIMIT $2
@@ -297,7 +270,7 @@ export async function runRollups(
  * when the last run marks them final; a final row is never written again.
  *
  * A week that spans two periods gets no count: the same person has a different hash in each, so the users of the two
- * parts can't be told apart, and writing each part in turn left whichever came last.
+ * parts can't be told apart.
  */
 export async function runUniques(db: Db, appId?: string, onlyPeriod?: string, final = false): Promise<void> {
   const periods = await db.query<{ app_id: string; period: string }>(

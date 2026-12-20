@@ -1,15 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { uuidv7 } from '@shardlens/core';
-import type { Event } from '@shardlens/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Db } from '../src/db.js';
 import { startJobs } from '../src/jobs/scheduler.js';
-import { LiveHub } from '../src/live.js';
 import { PostgresStore } from '../src/storage/postgres/store.js';
-import { type EventSink, SinkMirror, type StoredEvent } from '../src/storage/sink.js';
+import { fakeClient } from './fake-pool.js';
 
-const APP = '1234567890123456789';
-const HEX = '9f3c1a0b6e2d4f7a8c5b1e3d2a4f6c8e';
 const silent = { info: () => undefined, error: () => undefined };
 
 afterEach(() => {
@@ -44,7 +39,7 @@ describe('job scheduler', () => {
     await jobs.stop();
   });
 
-  it('runs a job every 5 minutes when the election finished between two ticks', async () => {
+  it('runs a job as often as it is due when the election finished between two ticks', async () => {
     vi.useFakeTimers();
     let uniques = 0;
     const query = async (sql: string) => {
@@ -58,84 +53,66 @@ describe('job scheduler', () => {
     const jobs = startJobs(new PostgresStore({ query, connect } as unknown as Db), silent);
     await vi.advanceTimersByTimeAsync(21_000);
     expect(uniques).toBe(1);
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    // Due every 15 minutes: run at the fifteenth minute's tick, not left for the sixteenth.
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
     expect(uniques).toBe(2);
     await jobs.stop();
   });
-});
 
-describe('live tiles subscription', () => {
-  it('subscribes again after the database drops the listening connection', async () => {
+  it('runs a five-minute job every five minutes, however long the jobs take', async () => {
     vi.useFakeTimers();
-    const clients: EventEmitter[] = [];
-    const listens: number[] = [];
+    const statements: string[] = [];
+    const errors: object[] = [];
     const db = {
-      connect: async () => {
-        const client = Object.assign(new EventEmitter(), {
-          query: async (sql: string) => {
-            if (sql.startsWith('LISTEN')) listens.push(clients.length);
-            return { rows: [] };
-          },
-          release: () => undefined,
-        });
-        clients.push(client);
-        return client;
+      async query(sql: string) {
+        statements.push(sql);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { rows: [], rowCount: 0 };
       },
-      query: async () => ({ rows: [] }),
+      connect: async () => ({
+        on: () => undefined,
+        release: () => undefined,
+        query: async () => ({ rows: [{ ok: true }] }),
+      }),
     } as unknown as Db;
-    const warnings: string[] = [];
-    const hub = new LiveHub(new PostgresStore(db).live.channel());
-    hub.onWarning((message) => warnings.push(message));
-    expect(await hub.start()).toBe(true);
-    clients[0]?.emit('error', new Error('terminating connection due to administrator command'));
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(listens).toEqual([1, 2]);
-    expect(warnings).toHaveLength(1);
-    await hub.stop();
-  });
-});
-
-describe('event sink erasure', () => {
-  it('waits for the batch being written, not for a buffer that never empties under load', async () => {
-    const writes: StoredEvent[][] = [];
-    const sink: EventSink = {
-      name: 'slow',
-      write: async (events) => {
-        writes.push([...events]);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      },
-      erase: async () => 0,
-      expire: async () => 0,
-      close: async () => undefined,
-    };
-    const mirror = new SinkMirror(sink);
-    const event = (user?: string): Event =>
-      ({
-        id: uuidv7(),
-        ts: Date.now(),
-        type: 'custom',
-        name: 'load',
-        props: {},
-        ...(user ? { user: `h1:2026-11:${user}` } : {}),
-      }) as Event;
-    const ctx = { appId: APP, env: 'production', release: undefined };
-    mirror.push(ctx, [event(HEX), ...Array.from({ length: 600 }, () => event())]);
-    // Steady traffic: the buffer always holds more than one batch.
-    const load = setInterval(
-      () =>
-        mirror.push(
-          ctx,
-          Array.from({ length: 600 }, () => event()),
-        ),
-      50,
+    const jobs = startJobs(
+      new PostgresStore(db),
+      { info: () => undefined, error: (entry) => void errors.push(entry) },
+      { settingsKey: Buffer.alloc(32, 1).toString('base64'), dashboardUrl: new URL('https://stats.example.com') },
     );
-    try {
-      void mirror.flush();
-      const started = Date.now();
-      await mirror.erase(APP, [Buffer.from(HEX, 'hex')]);
-      expect(Date.now() - started).toBeLessThan(1_000);
-    } finally {
-      clearInterval(load);
-    }
+
+    await vi.advanceTimersByTimeAsync(10.5 * 60_000);
+    // At 0, 5 and 10 minutes. Timed from when a run finished, the second would wait for the sixth minute.
+    expect(statements.filter((sql) => sql.includes('FROM reports r'))).toHaveLength(3);
+    expect(errors).toEqual([]);
+
+    const stopped = jobs.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await stopped;
+  });
+
+  it('keeps one connection, with one error listener, while another collector leads', async () => {
+    vi.useFakeTimers();
+    const clients: ReturnType<typeof fakeClient>[] = [];
+    const db = {
+      query: async () => ({ rows: [], rowCount: 0 }),
+      connect: async () => {
+        const c = fakeClient([{ ok: false }]);
+        clients.push(c);
+        return c.client;
+      },
+    } as unknown as Db;
+    const jobs = startJobs(new PostgresStore(db), silent);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(clients).toHaveLength(1);
+    expect(clients[0]?.client.listenerCount('error')).toBe(1);
+
+    // A broken connection goes back to the pool to be destroyed, and the next attempt opens a new one.
+    clients[0]?.client.emit('error', new Error('Connection terminated unexpectedly'));
+    expect(clients[0]?.released).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(clients).toHaveLength(2);
+    await jobs.stop();
+    expect(clients[1]?.released).toEqual([false]);
   });
 });
