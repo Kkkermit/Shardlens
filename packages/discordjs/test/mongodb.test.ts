@@ -139,6 +139,24 @@ describe('the mongodb option', () => {
     await collector.close();
   });
 
+  it("gives up waiting for the collector to close after the time it is given, as when MongoDB doesn't answer", async () => {
+    const client = botClient();
+    client.application = { id: APP_ID };
+    const fake = fakeModule();
+    const module: CollectorModule = {
+      startMongoCollector: async (options) => ({
+        ...(await fake.module.startMongoCollector(options)),
+        // A MongoDB server that stopped answering keeps a driver's close waiting for a minute or more.
+        close: () => new Promise<void>(() => undefined),
+      }),
+    };
+    const collector = new MongoDBCollector(asClient(client), settings, undefined, quiet, async () => module);
+    await collector.fetch('http://localhost/v1/config');
+    const started = performance.now();
+    await collector.close(50);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('says to install the collector when it is missing', async () => {
     const client = botClient();
     client.application = { id: APP_ID };

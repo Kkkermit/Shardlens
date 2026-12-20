@@ -568,6 +568,8 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
 
   let stopping: Promise<void> | undefined;
   async function stop(opts: { timeoutMs?: number }): Promise<void> {
+    const timeoutMs = Number.isFinite(opts.timeoutMs) && Number(opts.timeoutMs) >= 0 ? Number(opts.timeoutMs) : 2_000;
+    const deadline = Date.now() + timeoutMs;
     try {
       for (const t of timers) clearInterval(t);
       for (const [event, handler] of listeners) client.off(event, handler as (...args: unknown[]) => void);
@@ -580,7 +582,8 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       count('shutdown', error);
     }
     await transport.shutdown(opts);
-    await collector?.close().catch((error: unknown) => count('shutdown', error));
+    // The in-bot collector gets the time left: closing on a MongoDB that doesn't answer can take a minute.
+    await collector?.close(Math.max(0, deadline - Date.now())).catch((error: unknown) => count('shutdown', error));
   }
 
   return {
