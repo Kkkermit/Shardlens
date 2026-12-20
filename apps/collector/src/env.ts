@@ -7,6 +7,13 @@ const key32 = z
   .string()
   .refine((s) => Buffer.from(s, 'base64').length === 32, 'must be 32 random bytes, base64 (openssl rand -base64 32)');
 
+/** How many days single events may be kept: what Settings offers. */
+export const RawRetentionDays = z
+  .number()
+  .int('must be a whole number of days')
+  .min(7, 'must be 7 to 90 days')
+  .max(90, 'must be 7 to 90 days');
+
 const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1),
   SHARDLENS_PUBLIC_URL: z.url(),
@@ -33,6 +40,7 @@ const EnvSchema = z.object({
     .regex(/^slk_activity_[\w-]{43}$/, 'must be an slk_activity_ key')
     .optional(),
   SHARDLENS_MODE: z.enum(['privacy', 'audit']).optional(),
+  SHARDLENS_RAW_RETENTION_DAYS: z.coerce.number().pipe(RawRetentionDays).optional(),
   SHARDLENS_DASHBOARD: z.enum(['on', 'off']).default('on'),
   SHARDLENS_EXTRA_ADMINS: z.string().optional(),
   SHARDLENS_TRUST_PROXY: z
@@ -81,6 +89,8 @@ export interface Config {
    * off. `undefined` leaves the choice to Settings.
    */
   mode?: 'privacy' | 'audit' | undefined;
+  /** Days single events are kept, decided here instead of in Settings. `undefined` leaves the choice to Settings. */
+  rawRetentionDays?: number | undefined;
   /** Serve the dashboard pages. Off, the collector is an API only: for people who use their own dashboard or none. */
   dashboard: boolean;
   extraAdmins: string[];
@@ -145,6 +155,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     readKey: e.SHARDLENS_READ_KEY,
     activityKey: e.SHARDLENS_ACTIVITY_KEY,
     mode: e.SHARDLENS_MODE,
+    rawRetentionDays: e.SHARDLENS_RAW_RETENTION_DAYS,
     dashboard: e.SHARDLENS_DASHBOARD === 'on',
     extraAdmins,
     trustProxy:

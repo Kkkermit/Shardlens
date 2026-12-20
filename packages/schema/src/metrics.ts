@@ -166,7 +166,7 @@ export const METRICS = [
     kind: 'gauge',
     unit: 'ms',
     source: ['gauge_window'],
-    description: 'Gateway heartbeat latency, sampled every 30 seconds.',
+    description: 'Gateway heartbeat latency, sampled every 30 seconds by default and at least once a minute.',
     perShard: true,
   },
   {

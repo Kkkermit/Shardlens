@@ -62,6 +62,7 @@ folder inherits the permissions of the folder it is in: put it somewhere other u
 | `appId`            | (required)                | Your Discord application ID.                                                    |
 | `dashboard`        | `true`                    | `false` serves the API only: for [a dashboard of your own or none](../../getting-started/choose-your-setup/), read with `@shardlens/client` and `collector.readKey`. |
 | `mode`             | chosen in Settings        | `'privacy'` or `'audit'`, decided here instead of in the dashboard's Settings. The way to choose [audit mode](../../guides/audit-mode/) with `dashboard: false`; `'audit'` needs `auditKey`. |
+| `rawRetentionDays` | chosen in Settings (35)   | Days single events are kept, 7 to 90, decided here instead of in the dashboard's Settings. Fewer days take less disk; charts by hour and day are kept regardless. |
 | `port`             | `8080`                    | Dashboard and API port.                                                         |
 | `host`             | `127.0.0.1`               | Address to listen on. The default keeps the dashboard private to this machine.  |
 | `publicUrl`        | `http://localhost:<port>` | The URL people open the dashboard at (sign-in redirects, alert links).          |
