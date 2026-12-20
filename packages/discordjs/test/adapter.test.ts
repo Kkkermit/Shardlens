@@ -54,6 +54,32 @@ function setup(
   return { collector, client, calls, lens };
 }
 
+/** A REST response as @discordjs/rest announces it, without a request behind it. */
+function respond(client: Client, route = '/route', status = 200) {
+  client.rest.emit(
+    RESTEvents.Response,
+    { method: 'GET', route, path: route, options: { headers: {} }, data: {}, retries: 0 } as never,
+    { status, headers: new Headers() } as never,
+  );
+}
+
+interface SentWindow {
+  ts: number;
+  windowMs: number;
+  rows: { route: string; count: number }[];
+}
+
+/** The REST windows the collector received. */
+function restWindows(collector: ReturnType<typeof fakeCollector>): SentWindow[] {
+  return collector.events('rest_window') as unknown as SentWindow[];
+}
+
+/** Everything queued reaches the collector, even when a timer started a flush that is still on its way. */
+async function sendQueued(lens: Shardlens): Promise<void> {
+  await lens.client.flush();
+  await lens.client.flush();
+}
+
 function slash(client: Client, overrides: Record<string, unknown> = {}) {
   return Reflect.construct(ChatInputCommandInteraction, [
     client,
@@ -158,6 +184,25 @@ describe('options', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(calls).toBe(1);
     release?.();
+  });
+
+  it('never keeps the process running for its own timers', () => {
+    const { client } = makeDiscordClient(() => new Response(null, { status: 204 }));
+    clients.push(client);
+    const timeouts = vi.spyOn(globalThis, 'setTimeout');
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    const lens = createShardlens(client, {
+      endpoint: 'https://collector.test',
+      apiKey: 'slk_ingest_test',
+      fetch: fakeCollector().fetch,
+      logger: { warn: () => undefined },
+    });
+    lenses.push(lens);
+    const timers = [...timeouts.mock.results, ...intervals.mock.results].map((r) => r.value as NodeJS.Timeout);
+    timeouts.mockRestore();
+    intervals.mockRestore();
+    expect(timers.length).toBeGreaterThan(1);
+    for (const timer of timers) expect(timer.hasRef()).toBe(false);
   });
 
   it('never runs a timer faster than 250 ms when numeric options are not numbers', async () => {
@@ -728,6 +773,115 @@ describe('REST', () => {
     const overflow = window?.rows.filter((row) => row.route === '(other)').map((row) => row.method);
     expect(overflow?.sort()).toEqual(['DELETE', 'GET', 'PATCH', 'POST']);
     expect(window?.rows.reduce((n, row) => n + row.count, 0)).toBe(2_103);
+  });
+
+  it('sends REST calls to the collector once a minute, in a window that ends with its minute', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-20T12:00:30.000Z'));
+    const { collector, client, lens } = setup(undefined, { flushIntervalMs: 5_000 });
+    await lens.client.idle();
+    respond(client);
+    await vi.advanceTimersByTimeAsync(29_900); // 12:00:59.900, after five flush intervals
+    respond(client);
+    lens.track('meanwhile');
+    await vi.advanceTimersByTimeAsync(200); // the next minute, before its timer: counted in the next window
+    respond(client);
+    await sendQueued(lens);
+    expect(collector.events('custom')).toHaveLength(1);
+    expect(restWindows(collector)).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(200); // 12:01:00.300
+    await sendQueued(lens);
+    expect(restWindows(collector)).toEqual([
+      expect.objectContaining({
+        ts: Date.parse('2026-12-20T12:00:59.999Z'),
+        windowMs: 30_000,
+        rows: [expect.objectContaining({ route: '/route', count: 2 })],
+      }),
+    ]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await sendQueued(lens);
+    // A quiet minute sends nothing.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await sendQueued(lens);
+    const windows = restWindows(collector);
+    expect(windows).toHaveLength(2);
+    expect(windows[1]).toMatchObject({
+      ts: Date.parse('2026-12-20T12:01:59.999Z'),
+      windowMs: 60_000,
+      rows: [expect.objectContaining({ count: 1 })],
+    });
+    for (const w of windows) expect(Math.floor((w.ts - w.windowMs + 1) / 60_000)).toBe(Math.floor(w.ts / 60_000));
+  });
+
+  it('sends the calls counted so far on flush() and shutdown(), in a window for each minute they fall in', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T12:00:50.000Z'));
+    const { collector, client, lens } = setup();
+    await settle();
+    respond(client);
+    vi.setSystemTime(new Date('2026-12-20T12:01:10.000Z'));
+    respond(client);
+    respond(client, '/other');
+    await lens.flush();
+    expect(restWindows(collector)).toEqual([
+      expect.objectContaining({
+        ts: Date.parse('2026-12-20T12:00:59.999Z'),
+        windowMs: 10_000,
+        rows: [expect.objectContaining({ route: '/route', count: 1 })],
+      }),
+      expect.objectContaining({
+        ts: Date.parse('2026-12-20T12:01:10.000Z'),
+        windowMs: 10_000,
+        rows: [
+          expect.objectContaining({ route: '/route', count: 1 }),
+          expect.objectContaining({ route: '/other', count: 1 }),
+        ],
+      }),
+    ]);
+
+    vi.setSystemTime(new Date('2026-12-20T12:01:15.000Z'));
+    respond(client);
+    await lens.shutdown({ timeoutMs: 1_000 });
+    expect(restWindows(collector)[2]).toMatchObject({ ts: Date.parse('2026-12-20T12:01:15.000Z'), windowMs: 5_000 });
+  });
+
+  it('gives exporters REST calls every flush interval and the collector each minute, counting each once', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'));
+    const seen: SentWindow[] = [];
+    const { collector, client, lens } = setup(undefined, {
+      flushIntervalMs: 5_000,
+      exporters: [
+        { name: 'test', observe: (e) => void (e.type === 'rest_window' && seen.push(e as unknown as SentWindow)) },
+      ],
+    });
+    await lens.client.idle();
+    const counted = () => seen.flatMap((w) => w.rows).reduce((n, row) => n + row.count, 0);
+    respond(client);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(counted()).toBe(1);
+    respond(client);
+    respond(client);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(seen).toHaveLength(2);
+    expect(counted()).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(50_300);
+    await sendQueued(lens);
+    expect(restWindows(collector)).toEqual([
+      expect.objectContaining({ rows: [expect.objectContaining({ count: 3 })] }),
+    ]);
+    expect(counted()).toBe(3);
+  });
+
+  it('turns REST windows off with the rest of the REST metrics', async () => {
+    const { collector, client, lens } = setup(undefined, { disable: ['rest'] });
+    await settle();
+    respond(client);
+    await lens.flush();
+    expect(restWindows(collector)).toEqual([]);
   });
 
   it("leaves the shared response readable for the bot's own response listener", async () => {

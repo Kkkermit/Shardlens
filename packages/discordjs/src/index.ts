@@ -58,6 +58,9 @@ export { createPrivacyCommand, type PrivacyCommand, type PrivacyCommandOptions }
 export { normaliseRoute } from './util.js';
 
 const GAUGE_INTERVAL_MS = 30_000;
+const MINUTE_MS = 60_000;
+/** A minute's REST window goes this long after the minute: a timer can fire a millisecond early. */
+const REST_WINDOW_DELAY_MS = 250;
 const APP_INFO_INTERVAL_MS = 30 * 60_000;
 const REGISTRY_INTERVAL_MS = 60 * 60_000;
 const PROFILES_PER_TICK = 250;
@@ -318,6 +321,14 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     listen(Events.InteractionCreate, 'interactionCreate', (interaction: Interaction) => tracker.observe(interaction));
   }
 
+  // Exporters get REST calls every flush interval, as counters scraped every few seconds need; the collector once a
+  // minute, the finest it reads them at, since each window is a stored row per route. A lone exporter, not in an
+  // array, still reaches core.
+  const exportingRest =
+    !disabled.has('rest') &&
+    options.exporters !== undefined &&
+    options.exporters !== null &&
+    (!Array.isArray(options.exporters) || options.exporters.length > 0);
   let restHooks: RestHooks | undefined;
   if (!disabled.has('rest') || tracker) {
     try {
@@ -328,15 +339,25 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
         },
         count,
         safe,
+        windows: !disabled.has('rest'),
+        exporting: exportingRest,
       });
     } catch (error) {
       count('installRest', error);
     }
   }
-  /** The REST calls since the last window, unless the hooks are only there for interactions. */
+  /** The windows of minutes that have ended, and with `all` the current one's so far. */
+  const sendRestWindows = (all: boolean) => {
+    for (const window of restHooks?.drain(all) ?? []) transport.enqueue(window, 1, { to: 'collector' });
+  };
+  const exportRecentRest = () => {
+    const window = restHooks?.drainRecent();
+    if (window) transport.enqueue(window, 1, { to: 'exporters' });
+  };
+  /** What `flush()` and `shutdown()` send first: every REST call counted so far. */
   const sendRestWindow = () => {
-    const window = restHooks?.drain();
-    if (window && !disabled.has('rest')) enqueue(window, 1);
+    sendRestWindows(true);
+    exportRecentRest();
   };
 
   const pacer = new ProfilePacer();
@@ -485,14 +506,31 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
   // The core client's flush interval and queue size, with the same fallbacks for values that aren't numbers.
   const flushIntervalMs = Number.isFinite(options.flushIntervalMs) ? (options.flushIntervalMs as number) : 5_000;
   const maxQueueSize = Number.isFinite(options.maxQueueSize) ? (options.maxQueueSize as number) : 10_000;
-  every(Math.min(2 ** 31 - 1, Math.max(250, flushIntervalMs)), 'restWindow', () => {
-    sendRestWindow();
+  const flushTick = Math.min(2 ** 31 - 1, Math.max(250, flushIntervalMs));
+  every(flushTick, 'guildProfiles', () => {
     const room = maxQueueSize / 2 - transport.stats().queueDepth;
     pacer.tick(Math.min(PROFILES_PER_TICK, room), (id) => {
       const guild = client.guilds.cache.get(id);
       if (guild) enqueue(guildUpdate(guild), 1);
     });
   });
+  if (exportingRest) every(flushTick, 'restExport', exportRecentRest);
+  let restTimer: ReturnType<typeof setTimeout> | undefined;
+  if (restHooks && !disabled.has('rest')) {
+    // A timeout set afresh each minute rather than an interval, which drifts a little later every time it runs.
+    const nextMinute = () => {
+      restTimer = setTimeout(sendEndedMinutes, MINUTE_MS - (Date.now() % MINUTE_MS) + REST_WINDOW_DELAY_MS);
+      restTimer.unref?.();
+    };
+    const sendEndedMinutes = safe('restWindow', () => {
+      try {
+        sendRestWindows(false);
+      } finally {
+        nextMinute();
+      }
+    });
+    nextMinute();
+  }
 
   const loop = disabled.has('process') ? undefined : monitorEventLoopDelay({ resolution: 20 });
   loop?.enable();
@@ -570,6 +608,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
   async function stop(opts: { timeoutMs?: number }): Promise<void> {
     try {
       for (const t of timers) clearInterval(t);
+      clearTimeout(restTimer);
       for (const [event, handler] of listeners) client.off(event, handler as (...args: unknown[]) => void);
       unlistenShards?.();
       loop?.disable();

@@ -120,6 +120,11 @@ export type DataMode = 'privacy' | 'audit';
 export const DEFAULT_DURATION_BUCKETS: readonly number[];
 
 // @public
+export interface EnqueueOptions {
+    to?: 'collector' | 'exporters' | undefined;
+}
+
+// @public
 export function errorClass(error: unknown): string;
 
 // @public
@@ -360,7 +365,7 @@ export function sanitiseCustomProps(props: unknown): CustomProps | undefined;
 export class ShardlensClient<E extends WireEvent = WireEvent> {
     constructor(options: ClientOptions);
     count(name: string, error?: unknown): void;
-    enqueue(event: E, priority: Priority): void;
+    enqueue(event: E, priority: Priority, options?: EnqueueOptions): void;
     enqueueWithUser(userId: string, ts: number, priority: Priority, build: (userHash: string) => E): void;
     flush(): Promise<void>;
     forgetUser(userId: string): Promise<{

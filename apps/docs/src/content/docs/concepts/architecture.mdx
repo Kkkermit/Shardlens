@@ -47,6 +47,12 @@ queue or leaves the process. Every 5 seconds (or sooner when the queue fills) th
    collector in the same process, on MongoDB).
 2. Keeps the batch on failure and retries with jittered backoff (1 to 60 seconds).
 
+Some data is counted up before it is queued, because each event is rows in the collector's database. REST calls go as
+one window a minute (calls, retries and latency by method, route and status), stamped within the minute they were made,
+which is as fine as any chart reads them; `flush()` and `shutdown()` send the minute's calls so far. The SDK's own
+health goes with the first batch, then once a minute, and sooner when a new kind of problem appears (a drop, a failed
+send, an internal error). [Exporters](../../self-hosting/exporter-only/) still see REST calls at every flush.
+
 When the queue is full, the least important events are dropped first: gauges, then REST windows, then custom events,
 and interactions and server changes last. Every drop is counted and reported in SDK health.
 

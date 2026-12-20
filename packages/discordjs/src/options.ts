@@ -86,7 +86,10 @@ export interface ShardlensOptions {
   saltPeriod?: SaltPeriod | undefined;
   /** Memory ceiling, in events. Default 10,000. */
   maxQueueSize?: number | undefined;
-  /** Flush interval. Default 5,000 ms. */
+  /**
+   * Flush interval. Default 5,000 ms. REST calls go to the collector once a minute, and SDK health about once a minute,
+   * whatever this is; exporters get REST calls at every flush.
+   */
   flushIntervalMs?: number | undefined;
   /** Events per batch (max 499 plus one health event). Default 499. */
   maxBatchSize?: number | undefined;

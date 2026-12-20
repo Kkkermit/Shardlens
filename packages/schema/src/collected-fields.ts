@@ -276,7 +276,12 @@ export const COLLECTED_FIELDS: readonly CollectedField[] = [
     'Servers still unavailable when the shard became ready (discord.js 14). Not stored.',
     { retention: 'transient' },
   ),
-  f('rest_window', 'windowMs', 'Length of the aggregation window. Not stored.', { retention: 'transient' }),
+  f(
+    'rest_window',
+    'windowMs',
+    'Length of the aggregation window: a minute at most, and never past the end of the minute it started in. Not stored.',
+    { retention: 'transient' },
+  ),
   f(
     'rest_window',
     'rows',
