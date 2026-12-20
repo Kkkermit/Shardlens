@@ -46,12 +46,12 @@ const EXPLAINED: Record<string, string> = {
 };
 
 /** `Retry-After` as seconds: the header holds either a number of seconds or an HTTP date. */
-function retryAfterSeconds(header: string | null, now = Date.now()): number | undefined {
+function retryAfterSeconds(header: string | null): number | undefined {
   if (header === null || header.trim() === '') return undefined;
   const seconds = Number(header);
   if (Number.isFinite(seconds)) return Math.max(0, seconds);
   const at = Date.parse(header);
-  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000));
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - Date.now()) / 1000));
 }
 
 /** The fields an `invalid_request` answer names, as `range.from: Invalid ISO datetime`. */

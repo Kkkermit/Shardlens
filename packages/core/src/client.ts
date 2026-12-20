@@ -279,12 +279,12 @@ export function nextPeriodStart(period: SaltPeriod, at: Date): number {
 }
 
 /** Parses `Retry-After` (seconds or HTTP date) into milliseconds from now. Callers never wait less than the backoff. */
-function retryAfterMs(header: string | null, now: number): number | undefined {
+function retryAfterMs(header: string | null): number | undefined {
   if (!header) return undefined;
   const seconds = Number(header);
   if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 10 * 60_000);
   const date = Date.parse(header);
-  return Number.isNaN(date) ? undefined : Math.max(0, Math.min(date - now, 10 * 60_000));
+  return Number.isNaN(date) ? undefined : Math.max(0, Math.min(date - Date.now(), 10 * 60_000));
 }
 
 /** Removes the audit-only `actor` so nothing identifying is sent when the effective mode is privacy. */
@@ -691,7 +691,7 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
   /** The retry delay after a 429, 503 or failed request: what `Retry-After` says, but never less than the backoff. */
   #backoff(retryAfter: string | null): number {
     const backoff = backoffMs(this.#attempt++, this.#random);
-    return Math.max(backoff, retryAfterMs(retryAfter, Date.now()) ?? 0);
+    return Math.max(backoff, retryAfterMs(retryAfter) ?? 0);
   }
 
   /** Resolves once no user hashing is in progress. */
