@@ -2,7 +2,8 @@ import { newHistogram, observe, uuidv7 } from '@shardlens/core';
 import type { EventInput } from '@shardlens/schema';
 import { type Client, RESTEvents } from 'discord.js';
 import type { InteractionTracker } from './interactions.js';
-import { clamped, clampedInt, normaliseRoute } from './util.js';
+import { normaliseRoute } from './route.js';
+import { clamped, clampedInt } from './values.js';
 
 type RestWindowInput = Extract<EventInput, { type: 'rest_window' }>;
 type RestRow = RestWindowInput['rows'][number];

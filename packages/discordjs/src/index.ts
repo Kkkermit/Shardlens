@@ -41,13 +41,14 @@ import {
   shardSnapshot,
 } from './guilds.js';
 import { InteractionTracker } from './interactions.js';
+import { LruMap } from './lru-map.js';
 import { describeMessageCommand, type MessageCommandInfo, type MessageCommandRun } from './message-commands.js';
 import { MongoDBCollector } from './mongodb.js';
 import type { MetricGroup, MongoDBOptions, ShardlensOptions } from './options.js';
 import { installRestHooks, type RestHooks } from './rest.js';
 import { appInfo, commandRegistry, defaultInstance, detectSource, gaugeWindow, ownsShardZero } from './runtime.js';
 import { FileSpool } from './spool.js';
-import { clampedInt, LruMap, SDK_NAME, SDK_VERSION, SNOWFLAKE } from './util.js';
+import { clampedInt, SNOWFLAKE } from './values.js';
 
 // Re-exported so typed custom events can be declared on this package, which the bot depends on: with pnpm and other
 // strict layouts `@shardlens/core` can't be resolved from the bot's own code.
@@ -55,7 +56,11 @@ export type { CustomEvents, ShardlensExporter } from '@shardlens/core';
 export type { MessageCommandInfo, MessageCommandRun } from './message-commands.js';
 export type { MetricGroup, MongoDBOptions, ShardlensOptions } from './options.js';
 export { createPrivacyCommand, type PrivacyCommand, type PrivacyCommandOptions } from './privacy-command.js';
-export { normaliseRoute } from './util.js';
+export { normaliseRoute } from './route.js';
+
+declare const __SDK_VERSION__: string | undefined;
+const SDK_NAME = '@shardlens/discordjs';
+const SDK_VERSION: string = typeof __SDK_VERSION__ === 'string' ? __SDK_VERSION__ : '0.0.0-dev';
 
 const GAUGE_INTERVAL_MS = 30_000;
 const APP_INFO_INTERVAL_MS = 30 * 60_000;

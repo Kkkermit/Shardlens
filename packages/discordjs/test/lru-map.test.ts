@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LruMap } from '../src/util.js';
+import { LruMap } from '../src/lru-map.js';
 
 describe('LruMap', () => {
   it('keeps at most max entries and evicts the least recently set', () => {
