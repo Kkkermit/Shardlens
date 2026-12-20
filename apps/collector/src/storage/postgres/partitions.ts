@@ -2,13 +2,22 @@ import { type Db, type Tx, transaction } from '../../db.js';
 import { periodIdent } from '../periods.js';
 import { ACCEPT_BACK_DAYS, RETENTION_DAYS } from '../retention.js';
 
+type DailyTable = keyof typeof RETENTION_DAYS;
 /** Raw tables partitioned by day. */
-const DAILY_TABLES = Object.keys(RETENTION_DAYS) as (keyof typeof RETENTION_DAYS)[];
+const DAILY_TABLES = Object.keys(RETENTION_DAYS) as DailyTable[];
+
+/** The apps' longest raw and audit retention, in days. */
+export type Retention = { rawDays: number; auditDays: number };
 
 const AHEAD_DAYS = 7;
 
 function day(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+function keptDays(table: DailyTable, retention: Retention): number {
+  const setting = RETENTION_DAYS[table];
+  return setting === 'raw' ? retention.rawDays : setting === 'audit' ? retention.auditDays : setting;
 }
 
 /**
@@ -28,13 +37,12 @@ const LOCK_NOT_AVAILABLE = '55P03';
 export async function ensurePartitions(
   db: Db | Tx,
   now = new Date(),
-  retention: { rawDays: number; auditDays: number } = { rawDays: ACCEPT_BACK_DAYS, auditDays: 30 },
+  retention: Retention = { rawDays: ACCEPT_BACK_DAYS, auditDays: 30 },
 ): Promise<number> {
   const to = day(now.getTime() + AHEAD_DAYS * 86_400_000);
   const groups = new Map<number, string[]>();
   for (const table of DAILY_TABLES) {
-    const setting = RETENTION_DAYS[table];
-    const days = setting === 'raw' ? retention.rawDays : setting === 'audit' ? retention.auditDays : setting;
+    const days = keptDays(table, retention);
     groups.set(days, [...(groups.get(days) ?? []), table]);
   }
   let created = 0;
@@ -50,11 +58,7 @@ export async function ensurePartitions(
 }
 
 /** The scheduled job's `ensurePartitions`: throws rather than wait more than `JOB_LOCK_TIMEOUT` for a busy table. */
-export function ensurePartitionsPatiently(
-  db: Db,
-  now: Date,
-  retention: { rawDays: number; auditDays: number },
-): Promise<number> {
+export function ensurePartitionsPatiently(db: Db, now: Date, retention: Retention): Promise<number> {
   return transaction(db, async (tx) => {
     await tx.query(`SET LOCAL lock_timeout = '${JOB_LOCK_TIMEOUT}'`);
     return ensurePartitions(tx, now, retention);
@@ -68,14 +72,12 @@ export function ensurePartitionsPatiently(
 export async function dropExpiredPartitions(
   db: Db,
   now: Date,
-  retention: { rawDays: number; auditDays: number },
+  retention: Retention,
 ): Promise<{ dropped: string[]; busy: string[] }> {
   const dropped: string[] = [];
   const busy: string[] = [];
   for (const table of DAILY_TABLES) {
-    const setting = RETENTION_DAYS[table];
-    const days = setting === 'raw' ? retention.rawDays : setting === 'audit' ? retention.auditDays : setting;
-    const cutoff = day(now.getTime() - days * 86_400_000).replace(/-/g, '');
+    const cutoff = day(now.getTime() - keptDays(table, retention) * 86_400_000).replace(/-/g, '');
     const parts = await db.query<{ name: string }>(
       `SELECT c.relname AS name FROM pg_inherits i
          JOIN pg_class c ON c.oid = i.inhrelid

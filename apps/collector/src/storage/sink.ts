@@ -3,10 +3,10 @@ import { parseUserHash } from '../ingest/codes.js';
 
 /**
  * Event sinks copy every event the collector accepted into a database the bot owner already runs (MongoDB, MySQL,
- * MariaDB, PostgreSQL, SQLite) or into code they write. PostgreSQL (or PGlite) stays the collector's own store and
- * the dashboard's source; a sink is a copy for the owner's own queries (ADR 0019).
+ * MariaDB, PostgreSQL, SQLite) or into code they write. The collector's own store stays the dashboard's source; a sink
+ * is a copy for the owner's own queries (ADR 0019).
  *
- * Copies are privacy-safe: users are the same salted hashes PostgreSQL stores, every field the data-collected register
+ * Copies are privacy-safe: users are the same salted hashes the store keeps, every field the data-collected register
  * marks as identifying is removed, and erasure and retention reach the sink too.
  */
 
