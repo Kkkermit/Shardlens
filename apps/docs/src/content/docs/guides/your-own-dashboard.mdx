@@ -150,7 +150,7 @@ everything else.
 - **Intervals have limits.** `minute` series cover at most 2 days and only the last 14; `hour` series at most 31 days.
 - **Ranges are read in whole hours.** A range that starts at 15:20 is read from 15:00, so "the last hour" always has
   something in it. Ranges that start more than 13 months back are read in whole days.
-- **Unique users** are recounted every 5 minutes, per UTC day, and "this period" is the current salt period (a month
+- **Unique users** are recounted every 15 minutes, per UTC day, and "this period" is the current salt period (a month
   by default). Everything else is at most a minute behind.
 - **Percentiles** (`p50`, `p95`, `p99`) come from a histogram with fixed buckets, so they read as the upper edge of
   the bucket they fall in: up to a third above the true value, never below it.

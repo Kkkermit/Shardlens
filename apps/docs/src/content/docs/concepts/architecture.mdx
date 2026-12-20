@@ -61,7 +61,7 @@ and interactions and server changes last. Every drop is counted and reported in 
   with zod and stores it. Retried batches are recognised by event ID and stored once.
 - **Webhook receiver** verifies Discord's Ed25519 signature, answers `204` immediately and processes afterwards.
 - **Background jobs** run on one collector at a time (on PostgreSQL an advisory lock elects the leader, on MongoDB a
-  lease): minute, hour and day rollups every minute, unique users per salt period every 5 minutes, salt creation and
+  lease): minute, hour and day rollups every minute, unique users per salt period every 15 minutes, salt creation and
   destruction, partition creation and retention, alerts every minute and scheduled reports.
 - **Query API** answers typed queries. Each query kind maps to a fixed, parameterised SQL template, or to fixed
   aggregation pipelines on MongoDB; there is no free-form query and no grouping by user.
@@ -82,7 +82,7 @@ and the minutes late events landed in, then the hours and days they belong to, s
 | Minute charts                  | Minute rollup | 14 days   | About 1 minute |
 | Charts of ranges up to 13 months | Hour rollup | 13 months | About 1 minute |
 | Older ranges                   | Day rollup    | For good  | About 1 minute |
-| Unique users                   | Counts of hashed users | Counts for good, hashes until their salt is destroyed | About 5 minutes |
+| Unique users                   | Counts of hashed users | Counts for good, hashes until their salt is destroyed | About 15 minutes |
 | Command and server details, reliability | Raw rows | Raw retention | Immediate |
 
 ## Deployment modes
