@@ -3,12 +3,12 @@ import { EventEmitter } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { batchJsonSchema } from '@shardlens/schema';
+import { uuidv7 } from '@shardlens/core';
+import { batchJsonSchema, type Event } from '@shardlens/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Db } from '../src/db.js';
 import { type Config, dashboardUrl, ENV_VARIABLES, loadConfig } from '../src/env.js';
 import { parseUserHash } from '../src/ingest/codes.js';
-import { startJobs } from '../src/jobs/scheduler.js';
 import { LiveHub } from '../src/live.js';
 import { openApiDocument } from '../src/openapi.js';
 import { KeyStore } from '../src/security/auth.js';
@@ -16,6 +16,8 @@ import { buildServer, clientKey } from '../src/server.js';
 import { periodBounds, periodIdent } from '../src/storage/periods.js';
 import { rollupSource } from '../src/storage/postgres/query/rollup-source.js';
 import { PostgresStore } from '../src/storage/postgres/store.js';
+import { type EventSink, SinkMirror } from '../src/storage/sink.js';
+import { fakeClient } from './fake-pool.js';
 
 const base = {
   DATABASE_URL: 'postgres://localhost/shardlens',
@@ -35,16 +37,6 @@ function collectGarbage(): void {
 function serve(config: Config, db: Db) {
   const store = new PostgresStore(db);
   return buildServer({ config, store, keys: new KeyStore(store), live: new LiveHub(store.live.channel()) });
-}
-
-/** A pool connection that answers every query with `rows` and records how it was released. */
-function fakeClient(rows: object[] = []) {
-  const released: unknown[] = [];
-  const client = Object.assign(new EventEmitter(), {
-    query: async () => ({ rows, rowCount: rows.length }),
-    release: (broken?: boolean) => void released.push(broken ?? false),
-  });
-  return { client, released };
 }
 
 describe('loadConfig', () => {
@@ -241,69 +233,6 @@ describe('rollup source', () => {
   });
 });
 
-describe('job scheduler', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('runs a five-minute job every five minutes, however long the jobs take', async () => {
-    vi.useFakeTimers();
-    const statements: string[] = [];
-    const errors: object[] = [];
-    const db = {
-      async query(sql: string) {
-        statements.push(sql);
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        return { rows: [], rowCount: 0 };
-      },
-      connect: async () => ({
-        on: () => undefined,
-        release: () => undefined,
-        query: async () => ({ rows: [{ ok: true }] }),
-      }),
-    } as unknown as Db;
-    const jobs = startJobs(
-      new PostgresStore(db),
-      { info: () => undefined, error: (entry) => void errors.push(entry) },
-      { settingsKey: Buffer.alloc(32, 1).toString('base64'), dashboardUrl: new URL('https://stats.example.com') },
-    );
-
-    await vi.advanceTimersByTimeAsync(10.5 * 60_000);
-    // At 0, 5 and 10 minutes. Timed from when a run finished, the second would wait for the sixth minute.
-    expect(statements.filter((sql) => sql.includes('FROM reports r'))).toHaveLength(3);
-    expect(errors).toEqual([]);
-
-    const stopped = jobs.stop();
-    await vi.advanceTimersByTimeAsync(60_000);
-    await stopped;
-  });
-
-  it('keeps one connection, with one error listener, while another collector leads', async () => {
-    vi.useFakeTimers();
-    const clients: ReturnType<typeof fakeClient>[] = [];
-    const db = {
-      query: async () => ({ rows: [], rowCount: 0 }),
-      connect: async () => {
-        const c = fakeClient([{ ok: false }]);
-        clients.push(c);
-        return c.client;
-      },
-    } as unknown as Db;
-    const jobs = startJobs(new PostgresStore(db), { info: () => undefined, error: () => undefined });
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-    expect(clients).toHaveLength(1);
-    expect(clients[0]?.client.listenerCount('error')).toBe(1);
-
-    // A broken connection goes back to the pool to be destroyed, and the next attempt opens a new one.
-    clients[0]?.client.emit('error', new Error('Connection terminated unexpectedly'));
-    expect(clients[0]?.released).toEqual([true]);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(clients).toHaveLength(2);
-    await jobs.stop();
-    expect(clients[1]?.released).toEqual([false]);
-  });
-});
-
 describe('periods', () => {
   it('computes salt period bounds for months, ISO weeks and days', () => {
     expect(periodBounds('2026-11')).toMatchObject({
@@ -399,6 +328,35 @@ describe('LiveHub tiles', () => {
     expect(payloads.length).toBeGreaterThan(1);
     for (const payload of payloads) expect(Buffer.byteLength(payload)).toBeLessThan(8_000);
     expect(payloads.flatMap((payload) => (JSON.parse(payload) as { c: unknown[] }).c)).toHaveLength(900);
+  });
+
+  it('subscribes again after the database drops the listening connection', async () => {
+    vi.useFakeTimers();
+    const clients: EventEmitter[] = [];
+    const listens: number[] = [];
+    const db = {
+      connect: async () => {
+        const client = Object.assign(new EventEmitter(), {
+          query: async (sql: string) => {
+            if (sql.startsWith('LISTEN')) listens.push(clients.length);
+            return { rows: [] };
+          },
+          release: () => undefined,
+        });
+        clients.push(client);
+        return client;
+      },
+      query: async () => ({ rows: [] }),
+    } as unknown as Db;
+    const warnings: string[] = [];
+    const hub = new LiveHub(new PostgresStore(db).live.channel());
+    hub.onWarning((message) => warnings.push(message));
+    expect(await hub.start()).toBe(true);
+    clients[0]?.emit('error', new Error('terminating connection due to administrator command'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(listens).toEqual([1, 2]);
+    expect(warnings).toHaveLength(1);
+    await hub.stop();
   });
 });
 
@@ -584,5 +542,49 @@ describe('rate-limit key', () => {
   it('is the client address, and still a string when the client has already disconnected', () => {
     expect(clientKey({ ip: '203.0.113.7' })).toBe('203.0.113.7');
     expect(clientKey({ ip: undefined as unknown as string })).toBe('disconnected');
+  });
+});
+
+describe('event sink erasure', () => {
+  const APP = '1234567890123456789';
+  const HEX = '9f3c1a0b6e2d4f7a8c5b1e3d2a4f6c8e';
+
+  it('waits for the batch being written, not for a buffer that never empties under load', async () => {
+    const sink: EventSink = {
+      name: 'slow',
+      write: () => new Promise((resolve) => setTimeout(resolve, 100)),
+      erase: async () => 0,
+      expire: async () => 0,
+      close: async () => undefined,
+    };
+    const mirror = new SinkMirror(sink);
+    const event = (user?: string): Event =>
+      ({
+        id: uuidv7(),
+        ts: Date.now(),
+        type: 'custom',
+        name: 'load',
+        props: {},
+        ...(user ? { user: `h1:2026-11:${user}` } : {}),
+      }) as Event;
+    const ctx = { appId: APP, env: 'production', release: undefined };
+    mirror.push(ctx, [event(HEX), ...Array.from({ length: 600 }, () => event())]);
+    // Steady traffic: the buffer always holds more than one batch.
+    const load = setInterval(
+      () =>
+        mirror.push(
+          ctx,
+          Array.from({ length: 600 }, () => event()),
+        ),
+      50,
+    );
+    try {
+      void mirror.flush();
+      const started = Date.now();
+      await mirror.erase(APP, [Buffer.from(HEX, 'hex')]);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      clearInterval(load);
+    }
   });
 });
