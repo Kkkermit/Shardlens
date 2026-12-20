@@ -236,7 +236,8 @@ export async function drive(bot, { dir, logs, databases, collectorMain, panel, c
     cwd: dir,
     env: {
       ...process.env,
-      // Not `--require`: a ShardingManager's shard processes don't inherit it, and would call the real Discord.
+      // In NODE_OPTIONS, not as a `--require` argument: a ShardingManager's shard processes don't inherit arguments,
+      // and would call the real Discord.
       NODE_OPTIONS: `--require ${JSON.stringify(join(here, 'fake-discord/preload.cjs'))}`,
       SIM_API: `http://127.0.0.1:${config.discordPort}/api`,
       SIM_LISTEN: config.embedded ? `${config.embedded.port}:${config.collectorPort}` : '',

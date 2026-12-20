@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseActivitySearch } from '../src/activity-search';
 import { parseSearch, stringifySearch } from '../src/address';
-import { parseServerListSearch } from '../src/server-list';
+import { pageCount, parseServerListSearch, searchText } from '../src/server-list';
 
 describe('search parameters', () => {
   it('keeps a Discord ID from a hand-written link digit for digit', () => {
@@ -47,5 +47,35 @@ describe('activity log address', () => {
 
   it('never takes a user ID from the address', () => {
     expect(parseActivitySearch({ user: '80351110224678912', outcome: 'failed' })).toEqual({ outcome: 'failed' });
+  });
+});
+
+describe('server list address', () => {
+  it('keeps known filters and drops anything else', () => {
+    expect(parseServerListSearch({ q: 'gaming', status: 'all', page: 3, inactive: true, dir: 'asc' })).toEqual({
+      q: 'gaming',
+      status: 'all',
+      page: 3,
+      inactive: true,
+      dir: 'asc',
+    });
+    expect(
+      parseServerListSearch({ status: 'active', sort: 'members', page: 1, size: '1-9', missing: 'no', evil: '<x>' }),
+    ).toEqual({});
+    expect(parseServerListSearch({ page: -2, sort: 'joined', missing: 'true' })).toEqual({
+      sort: 'joined',
+      missing: true,
+    });
+  });
+});
+
+describe('server list search box', () => {
+  it('keeps what was typed and puts only a real search in the address', () => {
+    expect(searchText(' ')).toBeUndefined();
+    expect(searchText(' pix')).toBe(' pix');
+    expect(searchText('a'.repeat(120))).toHaveLength(100);
+    expect(pageCount(0, 50)).toBe(1);
+    expect(pageCount(50, 50)).toBe(1);
+    expect(pageCount(53, 50)).toBe(2);
   });
 });

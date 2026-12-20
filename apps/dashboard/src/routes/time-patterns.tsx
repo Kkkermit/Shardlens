@@ -6,7 +6,7 @@ import { PageHead, Panel, QueryBody, RangePicker } from '../components/ui';
 import { commandLabel, dateTime, decimal, num } from '../format';
 import { useRange } from '../range';
 
-export function TimePage() {
+export function TimePatternsPage() {
   const r = useRange();
   const meta = useMeta();
   const tz = meta.data?.timezone ?? 'UTC';

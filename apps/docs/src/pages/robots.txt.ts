@@ -1,10 +1,6 @@
 import type { APIRoute } from 'astro';
 
-/**
- * Everything may be crawled, by search engines and AI agents alike. Crawlers only read robots.txt at the root of a
- * host, so this file takes effect on a custom domain; under `<user>.github.io/<repo>/` nothing restricts crawling.
- */
-/** Crawlers of AI search and assistants. All of them may read everything. */
+/** Crawlers of AI search and assistants. */
 const AI_CRAWLERS = [
   'GPTBot',
   'OAI-SearchBot',
@@ -25,6 +21,10 @@ const AI_CRAWLERS = [
   'MistralAI-User',
 ];
 
+/**
+ * Everything may be crawled, by search engines and AI agents alike. Crawlers only read robots.txt at the root of a
+ * host, so this file takes effect on a custom domain; under `<user>.github.io/<repo>/` nothing restricts crawling.
+ */
 export const GET: APIRoute = ({ site }) => {
   const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   const url = (path: string) => new URL(`${base}${path}`, site).href;

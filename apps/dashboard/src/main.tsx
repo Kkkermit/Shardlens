@@ -18,7 +18,7 @@ import { ReportsPage } from './routes/reports';
 import { ServerPage, ServersPage } from './routes/servers';
 import { SettingsPage } from './routes/settings';
 import { NotFound, Root } from './routes/shell';
-import { TimePage } from './routes/time-patterns';
+import { TimePatternsPage } from './routes/time-patterns';
 import { parseServerListSearch } from './server-list';
 import { applyTheme, storedTheme } from './theme';
 import './styles/tokens.css';
@@ -41,7 +41,7 @@ const routes = [
   createRoute({ getParentRoute: () => rootRoute, path: '/servers/$id', component: ServerPage }),
   createRoute({ getParentRoute: () => rootRoute, path: '/growth', component: GrowthPage }),
   createRoute({ getParentRoute: () => rootRoute, path: '/audience', component: AudiencePage }),
-  createRoute({ getParentRoute: () => rootRoute, path: '/time', component: TimePage }),
+  createRoute({ getParentRoute: () => rootRoute, path: '/time', component: TimePatternsPage }),
   createRoute({ getParentRoute: () => rootRoute, path: '/reliability', component: ReliabilityPage }),
   createRoute({ getParentRoute: () => rootRoute, path: '/premium', component: PremiumPage }),
   createRoute({ getParentRoute: () => rootRoute, path: '/events', component: EventsPage }),

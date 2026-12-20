@@ -272,7 +272,7 @@ export function Heatmap(props: { label: string; cells: { weekday: number; hour: 
           rows={[1, 2, 3, 4, 5, 6, 7]}
           columns={[
             { key: 'day', header: 'Day', render: (d) => days[d - 1] },
-            ...Array.from({ length: 24 }, (_, h) => ({
+            ...HOURS.map((h) => ({
               key: String(h),
               header: count(h),
               numeric: true,
@@ -289,7 +289,7 @@ export function Heatmap(props: { label: string; cells: { weekday: number; hour: 
             </span>
           ))}
           {days.map((name, i) => (
-            <Row key={name} name={name} values={Array.from({ length: 24 }, (_, h) => value(i + 1, h))} step={step} />
+            <Row key={name} name={name} values={HOURS.map((h) => value(i + 1, h))} step={step} />
           ))}
         </div>
       )}
