@@ -4,8 +4,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runAlerts } from '../src/jobs/alerts.js';
 import { runReports } from '../src/jobs/reports.js';
 import { ALERT_METRICS } from '../src/routes/admin.js';
-import { seedKey } from '../src/security/auth.js';
+import { KeyStore, seedKey } from '../src/security/auth.js';
 import { auditCipher } from '../src/security/crypto.js';
+import { buildServer } from '../src/server.js';
 import {
   APP_ID,
   envelope,
@@ -587,14 +588,27 @@ describe('audit mode', () => {
   });
 
   it('cannot be switched on without the audit key on the collector', async () => {
-    // This harness has the key, so the switch works; the negative case is covered by the settings validator.
-    const on = await h.app.inject({
-      method: 'PUT',
-      url: '/v1/settings',
-      ...asAdmin(),
-      payload: { mode: 'audit', auditRetentionDays: 30 },
+    const switchOn = (app: Harness['app']) =>
+      app.inject({
+        method: 'PUT',
+        url: '/v1/settings',
+        ...asAdmin(),
+        payload: { mode: 'audit', auditRetentionDays: 30 },
+      });
+    const keyless = await buildServer({
+      config: { ...h.config, auditKey: undefined },
+      store: h.store,
+      keys: new KeyStore(h.store),
+      live: h.live,
     });
-    expect(on.json()).toMatchObject({ mode: 'audit', auditRetentionDays: 30 });
+    try {
+      const refused = await switchOn(keyless);
+      expect(refused.statusCode).toBe(400);
+      expect(refused.json()).toMatchObject({ error: 'audit_key_missing' });
+    } finally {
+      await keyless.close();
+    }
+    expect((await switchOn(h.app)).json()).toMatchObject({ mode: 'audit', auditRetentionDays: 30 });
   });
 
   it('stores who ran what encrypted, shows it only to admins and logs every view, lookup and export', async () => {
