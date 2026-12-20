@@ -58,11 +58,12 @@ const MINUTE_SOURCES: readonly string[] = [
           shardlens_hist_sum(hist)
      FROM rest_calls WHERE ts >= $1 AND ts < $2
     GROUP BY app_id, 2, method, route, status`,
+  // Each REST window carries all four counts, mostly zero: a zero adds rows and nothing else.
   `SELECT app_id, date_trunc($3, ts), 'rest.invalid', jsonb_build_object('status', s.status),
           sum(s.n), 0, NULL::double precision, NULL::double precision, NULL::integer[]
      FROM rest_invalid,
           LATERAL (VALUES ('401', count401), ('403', count403), ('429', count429), ('429_shared', shared429)) AS s(status, n)
-    WHERE ts >= $1 AND ts < $2
+    WHERE ts >= $1 AND ts < $2 AND s.n > 0
     GROUP BY app_id, 2, s.status`,
   `SELECT app_id, date_trunc($3, ts), 'rest.ratelimits', jsonb_build_object('scope', scope, 'route', route),
           count(*), sum(retry_after), min(retry_after), max(retry_after), NULL::integer[]

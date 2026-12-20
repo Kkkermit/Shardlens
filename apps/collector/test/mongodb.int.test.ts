@@ -596,6 +596,9 @@ describe('MongoStore', () => {
       for (const [ms, w] of entries) h[bucketOf(ms)]! += w;
       return h;
     };
+    /** As a rollup stores it: the empty buckets after the last one used are left off. */
+    const stored = (entries: [number, number][]) =>
+      hist(entries).slice(0, Math.max(...entries.map(([ms]) => bucketOf(ms))) + 1);
 
     it('counts, sums, keeps the extremes and the histogram of a minute, and carries them into its hour and day', async () => {
       const at = minuteOf(Date.now() - 30 * MINUTE);
@@ -614,7 +617,7 @@ describe('MongoStore', () => {
       const [minute] = await rollup('1m', { ...ok, bucket: new Date(at) });
       expect(minute).toMatchObject({ count: 4.5, sum: 120 + 500 * 2.5, min: 120, max: 500 });
       expect(minute?.hist).toEqual(
-        hist([
+        stored([
           [120, 1],
           [500, 2],
         ]),
@@ -637,7 +640,7 @@ describe('MongoStore', () => {
         const [doc] = await rollup(grain, ok);
         expect(doc, grain).toMatchObject({ count: 5.5, sum: 1420, min: 50, max: 500 });
         expect(doc?.hist, grain).toEqual(
-          hist([
+          stored([
             [120, 1],
             [500, 2],
             [50, 1],
@@ -668,7 +671,7 @@ describe('MongoStore', () => {
       await write(samples.map((ackMs, i) => interaction(user(1), { command: 'buckets', ackMs, ts: at + i })));
       await store.jobs.backfillRollups(new Date(at), new Date(at + MINUTE));
       const [doc] = await rollup('1m', { metric: 'interactions', 'dims.command': 'buckets' });
-      expect(doc?.hist).toEqual(hist(samples.map((ms) => [ms, 1])));
+      expect(doc?.hist).toEqual(stored(samples.map((ms) => [ms, 1])));
     });
 
     it('recomputes a late minute, rolling up events older than minute retention into hours and days only', async () => {
@@ -1001,14 +1004,15 @@ describe('MongoStore', () => {
       expect(by('interactions.errors')).toEqual([[{ command: 'apply', error_class: 'TypeError' }, 1, 40]]);
       expect(by('rest.calls')).toEqual([[{ method: 'GET', route: '/users/:id', status: 200 }, 3, 1]]);
       const invalid = docs.filter((d) => d.metric === 'rest.invalid').map((d) => [d.dims.status, d.count]);
-      expect(Object.fromEntries(invalid)).toEqual({ '401': 1, '403': 0, '429': 2, '429_shared': 0 });
+      // Statuses with no invalid request in the window have no rollup at all.
+      expect(Object.fromEntries(invalid)).toEqual({ '401': 1, '429': 2 });
       expect(by('rest.ratelimits')).toEqual([[{ scope: 'user', route: '/x' }, 1, 250]]);
       expect(by('guild.unavailable')).toEqual([[{ detected: false }, 1, 0]]);
       expect(by('entitlements')).toEqual([[{ action: 'create', sku: '1300000000000000002', source: 'gateway' }, 1, 0]]);
       expect(by('subscriptions')).toEqual([[{ action: 'create', status: 0 }, 1, 0]]);
       expect(by('custom.signup')).toEqual([[{}, 1, 0]]);
       expect(by('webhook.application_authorized')).toEqual([[{ integration_type: 1 }, 1, 0]]);
-      expect(docs.find((d) => d.metric === 'rest.calls')?.hist).toEqual(hist([[80, 3]]));
+      expect(docs.find((d) => d.metric === 'rest.calls')?.hist).toEqual(stored([[80, 3]]));
     });
   });
 

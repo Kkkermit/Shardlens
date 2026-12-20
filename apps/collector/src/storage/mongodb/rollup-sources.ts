@@ -276,6 +276,8 @@ export const ROLLUP_SOURCES: readonly RollupSource[] = [
         },
       },
       { $unwind: '$s' },
+      // A REST window carries all four counts, mostly zero: a zero adds nothing but a document per minute, hour and day.
+      { $match: { 's.n': { $gt: 0 } } },
       {
         $group: {
           _id: plain('rest.invalid', { status: '$s.status' })(grain),

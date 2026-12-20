@@ -111,8 +111,17 @@ function same(a: unknown, b: unknown): boolean {
   return x.length === y.length && x.every(([k, v], i) => k === y[i]?.[0] && same(v, y[i]?.[1]));
 }
 
-/** A histogram as stored: whole numbers (a sum may come back as a 64-bit integer), each at most `INT4_MAX`. */
-const histogram = (h: readonly unknown[]) => h.map((x) => Math.min(Number(x), INT4_MAX));
+/**
+ * A histogram as stored: whole numbers (a sum may come back as a 64-bit integer), each at most `INT4_MAX`, without
+ * its empty buckets at the end. Readers take a bucket past the end as 0, and most latencies leave the top half of the
+ * 40 empty: that half is most of a rollup document's size.
+ */
+function histogram(h: readonly unknown[]): number[] {
+  const out = h.map((x) => Math.min(Number(x), INT4_MAX));
+  let end = out.length;
+  while (end > 0 && out[end - 1] === 0) end--;
+  return out.slice(0, end);
+}
 
 function rollupDoc(
   appId: string,
@@ -134,7 +143,8 @@ function rollupDoc(
   };
   if (figures.min != null) doc.min = Number(figures.min);
   if (figures.max != null) doc.max = Number(figures.max);
-  if (figures.hist) doc.hist = histogram(figures.hist);
+  const hist = figures.hist ? histogram(figures.hist) : [];
+  if (hist.length > 0) doc.hist = hist;
   return doc;
 }
 
