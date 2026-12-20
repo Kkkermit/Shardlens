@@ -249,7 +249,7 @@ export async function runRollups(
  * when the last run marks them final; a final row is never written again.
  *
  * A week that spans two periods gets no count: the same person has a different hash in each, so the users of the two
- * parts can't be told apart, and writing each part in turn left whichever came last.
+ * parts can't be told apart.
  */
 export async function runUniques(db: Db, appId?: string, onlyPeriod?: string, final = false): Promise<void> {
   const periods = await db.query<{ app_id: string; period: string }>(
