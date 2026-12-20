@@ -359,7 +359,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       restHooks = installRestHooks(client, {
         tracker,
         enqueue: (event, priority) => {
-          if (!disabled.has('rest') || event.type === 'interaction') enqueue(event, priority);
+          if (!disabled.has('rest')) enqueue(event, priority);
         },
         count,
         safe,
@@ -379,7 +379,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     if (window) transport.enqueue(window, 1, { to: 'exporters' });
   };
   /** What `flush()` and `shutdown()` send first: every REST call counted so far. */
-  const sendRestWindow = () => {
+  const flushRestWindows = () => {
     sendRestWindows(true);
     exportRecentRest();
   };
@@ -658,7 +658,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       unlistenShards?.();
       loop?.disable();
       tracker?.flushPending();
-      sendRestWindow();
+      flushRestWindows();
       restHooks?.uninstall();
     } catch (error) {
       count('shutdown', error);
@@ -775,7 +775,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
 
     flush() {
       try {
-        sendRestWindow();
+        flushRestWindows();
       } catch (error) {
         count('flush', error);
       }
