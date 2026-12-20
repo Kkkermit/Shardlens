@@ -1,5 +1,6 @@
 import { Binary, type Filter, ObjectId, UUID } from 'mongodb';
 import { OUTCOME } from '../../ingest/codes.js';
+import type { StoredUniques } from '../../ingest/stored-uniques.js';
 import type { PrivacyStorage } from '../store.js';
 import type { AuditLogDoc } from './collections.js';
 import type { Mongo } from './connect.js';
@@ -77,7 +78,7 @@ function parseUuid(text: string): UUID {
 
 const bytes = (b: Binary) => Buffer.from(b.buffer);
 
-export function mongoPrivacy(m: Mongo): PrivacyStorage {
+export function mongoPrivacy(m: Mongo, storedUniques?: StoredUniques): PrivacyStorage {
   const { c } = m;
   return {
     async logAccess(entry) {
@@ -120,6 +121,7 @@ export function mongoPrivacy(m: Mongo): PrivacyStorage {
         c.subscriptions.deleteMany({ appId, userHash: { $in } }),
         c.webhookEvents.deleteMany({ appId, userHash: { $in } }),
       ]);
+      storedUniques?.forget();
       return deleted.reduce((n, r) => n + r.deletedCount, 0);
     },
 

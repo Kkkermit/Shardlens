@@ -3,6 +3,7 @@ import type { Event } from '@shardlens/schema';
 import { Binary, type Collection, type Document, type OptionalUnlessRequiredId, UUID } from 'mongodb';
 import { COMMAND_SCOPE, INSTALL, KIND, MEMBER_TIER, OUTCOME, parseUserHash } from '../../../ingest/codes.js';
 import { ServerActivity } from '../../../ingest/server-activity.js';
+import type { StoredUniques } from '../../../ingest/stored-uniques.js';
 import { LATE_MS } from '../../rollup-windows.js';
 import type { IngestContext, IngestItem, IngestStorage, SealedActor, WriteResult } from '../../store.js';
 import type {
@@ -114,6 +115,7 @@ async function writeEvents(
   ctx: IngestContext,
   items: readonly IngestItem[],
   serverActivity?: ServerActivity,
+  storedUniques?: StoredUniques,
 ): Promise<WriteResult> {
   const { c } = m;
   const { appId } = ctx;
@@ -172,7 +174,7 @@ async function writeEvents(
     const hex = user.bytes.toString('hex');
     for (const [scope, key] of scopes) {
       uniques.set(
-        JSON.stringify([user.period, scope, key, day, hex]),
+        JSON.stringify([appId, user.period, scope, key, day, hex]),
         uniqueId(appId, user.period, scope, key, day, hash),
       );
     }
@@ -478,7 +480,14 @@ async function writeEvents(
       freshInteractions.push(i);
       result.stored.add(interactionIds[i]!.toLowerCase());
     }),
-    upsertUniques(m, [...uniques.values()]),
+    (async () => {
+      const keys = storedUniques ? storedUniques.fresh(uniques.keys(), ctx.now) : [...uniques.keys()];
+      await upsertUniques(
+        m,
+        keys.map((key) => uniques.get(key)!),
+      );
+      storedUniques?.stored(keys, ctx.now);
+    })(),
     insertNew(c.auditLog, audit),
     counted(c.interactionErrors, errors),
     insertNew(c.restCalls, restCalls),
@@ -716,10 +725,10 @@ async function writeEachEvent(m: Mongo, ctx: IngestContext, items: readonly Inge
   return total;
 }
 
-export function mongoIngest(m: Mongo): IngestStorage {
+export function mongoIngest(m: Mongo, storedUniques?: StoredUniques): IngestStorage {
   const serverActivity = new ServerActivity();
   return {
-    write: (ctx, items) => writeEvents(m, ctx, items, serverActivity),
+    write: (ctx, items) => writeEvents(m, ctx, items, serverActivity, storedUniques),
     writeEach: (ctx, items) => writeEachEvent(m, ctx, items),
   };
 }

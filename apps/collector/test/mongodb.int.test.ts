@@ -1292,6 +1292,23 @@ describe('MongoStore', () => {
       expect(large).toHaveLength(small.length);
     });
 
+    it("writes a user's unique-user documents once a day, and again once the user is erased", async () => {
+      const batch = () => [user(1), user(2)].map((u, index) => ({ index, event: Event.parse(interaction(u)) }));
+      const issued = await commands(async (s) => {
+        await s.ingest.write(context(), batch());
+        await s.ingest.write(context(), batch());
+        await s.privacy.eraseHashes(APP, [Buffer.from(user(1).split(':')[2]!, 'hex')]);
+        await s.ingest.write(context(), batch());
+      });
+      const uniqueWrites = issued
+        .filter((e) => e.commandName === 'update' && e.command.update === m.c.uniques.collectionName)
+        .map((e) => (e.command.updates as unknown[]).length);
+      // Everyone, the command and the server, for each of the two users.
+      expect(uniqueWrites).toEqual([6, 6]);
+      const hash = new Binary(Buffer.from(user(1).split(':')[2]!, 'hex'));
+      expect(await m.c.uniques.countDocuments({ '_id.userHash': hash })).toBe(3);
+    });
+
     it('runs a minute of rollups in a few dozen commands', async () => {
       await write(flush(50));
       const run = await sent((s) => s.jobs.runRollups(new Date()));
