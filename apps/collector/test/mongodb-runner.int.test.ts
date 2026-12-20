@@ -109,7 +109,7 @@ describe('the MongoDB runner', () => {
     const keys = db.collection<{ _id: string; scope: string; revokedAt?: Date }>('shardlens_api_keys');
     // As collector 1.3.0 could leave it: no unique index, a revoked and an active copy of one key, two active of another.
     await keys.dropIndex('sha256_1');
-    await db.collection('shardlens_counters').deleteOne({ _id: 'index_layout' });
+    await db.collection<{ _id: string }>('shardlens_counters').deleteOne({ _id: 'index_layout' });
     const [ingest, read] = await Promise.all(['ingest', 'read'].map((scope) => keys.findOne({ scope })));
     await keys.insertMany([
       { ...ingest!, _id: '0', revokedAt: new Date() },
