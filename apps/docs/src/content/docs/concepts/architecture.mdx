@@ -80,7 +80,7 @@ and interactions and server changes last. Every drop is counted and reported in 
 On PostgreSQL, raw events go into daily partitions that are dropped whole when they expire; on MongoDB, into one
 collection per kind of event, prefixed `shardlens_`, deleted by the daily job. Either way they are kept 35 days by
 default (7 to 90 in Settings). Charts read from rollups, all in UTC buckets. Every minute the job leader recomputes the last few minutes,
-and the minutes late events landed in, then the hours and days they belong to, so every chart is about a minute behind:
+and the minutes late events landed in, then the hours and days they belong to, writing only the counts that changed, so every chart is about a minute behind:
 
 | What                           | Source        | Kept      | Freshness      |
 | ------------------------------ | ------------- | --------- | -------------- |

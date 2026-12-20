@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BUCKETS, bucketOf, periodLabel, uuidv7 } from '@shardlens/core';
 import { Event } from '@shardlens/schema';
-import { Binary, BSON, type Db, MongoClient, MongoServerError, UUID } from 'mongodb';
+import { Binary, BSON, type CommandStartedEvent, type Db, MongoClient, MongoServerError, UUID } from 'mongodb';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GUILD_EVENT } from '../src/ingest/codes.js';
 import { runSalts } from '../src/jobs/scheduler.js';
@@ -820,6 +820,60 @@ describe('MongoStore', () => {
       expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
     });
 
+    // The next run finds the minutes as they should be, and only the stopped run's marks say their hours aren't: while
+    // the events are in its recent window, and once they have left it.
+    it.each([
+      { stopsAt: 'rollup1h', later: 0 },
+      { stopsAt: 'rollup1d', later: 0 },
+      { stopsAt: 'rollup1h', later: 10 * MINUTE },
+      { stopsAt: 'rollup1d', later: 10 * MINUTE },
+    ] as const)(
+      'carries minutes up on a run $later ms later when a run stopped before writing $stopsAt',
+      async ({ stopsAt, later }) => {
+        const ts = Date.now() - 30_000;
+        await write([interaction(user(1), { command: 'stopped', ts })]);
+        const target = m.c[stopsAt];
+        const bulkWrite = target.bulkWrite.bind(target);
+        target.bulkWrite = (async () => {
+          throw new Error('connection lost');
+        }) as typeof target.bulkWrite;
+        try {
+          await expect(store.jobs.runRollups()).rejects.toThrow('connection lost');
+        } finally {
+          target.bulkWrite = bulkWrite;
+        }
+        const filter = { metric: 'interactions', 'dims.command': 'stopped' };
+        expect(await rollup('1m', filter)).toHaveLength(1);
+        expect(await rollup('1d', filter)).toHaveLength(0);
+        await store.jobs.runRollups(new Date(Date.now() + later));
+        expect((await rollup('1h', filter))[0]?.count).toBe(1);
+        expect((await rollup('1d', filter))[0]?.count).toBe(1);
+        expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
+      },
+    );
+
+    it('carries every other group up when the hour or day of one overflows', async () => {
+      const at = minuteOf(Date.now());
+      for (const ts of [at - 2 * MINUTE, at - MINUTE]) {
+        await m.c.rateLimits.insertOne({
+          _id: new UUID(uuidv7(ts)),
+          ts: new Date(ts),
+          appId: APP,
+          scope: 'user',
+          global: false,
+          route: '/half_poison',
+          method: 'POST',
+          retryAfter: 1e308,
+        });
+      }
+      await write([{ id: uuidv7(at - MINUTE), ts: at - MINUTE, type: 'custom', name: 'beside_overflow', props: {} }]);
+      const { skipped } = await store.jobs.runRollups();
+      expect(skipped).toEqual([expect.stringMatching(/^(minutes into hours|hours into days) /)]);
+      expect(await rollup('1m', { metric: 'rest.ratelimits' })).toHaveLength(2);
+      expect((await rollup('1h', { metric: 'custom.beside_overflow' }))[0]?.count).toBe(1);
+      expect((await rollup('1d', { metric: 'custom.beside_overflow' }))[0]?.count).toBe(1);
+    });
+
     it('skips a metric whose figures overflow, and still rolls up every other metric', async () => {
       const ts = new Date(Date.now() - 20_000);
       for (let i = 0; i < 2; i++) {
@@ -1162,20 +1216,31 @@ describe('MongoStore', () => {
     beforeEach(clear);
 
     /** The commands a store sends while `fn` runs, on a client of its own that reports them. */
-    const sent = async (fn: (s: Store) => Promise<unknown>): Promise<string[]> => {
+    const commands = async (fn: (s: Store) => Promise<unknown>): Promise<CommandStartedEvent[]> => {
       const client = await new MongoClient(backing.databaseUrl, { monitorCommands: true }).connect();
       const db = client.db(databaseName(backing.databaseUrl));
-      const names: string[] = [];
+      const events: CommandStartedEvent[] = [];
       try {
         await db.command({ ping: 1 });
         client.on('commandStarted', (e) => {
-          if (e.commandName !== 'endSessions') names.push(e.commandName);
+          if (e.commandName !== 'endSessions') events.push(e);
         });
         await fn(new MongoStore(mongoOn(client, db)));
-        return names;
+        return events;
       } finally {
         await client.close();
       }
+    };
+    const sent = async (fn: (s: Store) => Promise<unknown>) => (await commands(fn)).map((e) => e.commandName);
+    /** The rollup documents a store replaces, inserts or deletes while `fn` runs, by grain. */
+    const rollupWrites = async (fn: (s: Store) => Promise<unknown>) => {
+      const writes: Record<string, number> = { '1m': 0, '1h': 0, '1d': 0 };
+      for (const { command, commandName } of await commands(fn)) {
+        const grain = /^shardlens_rollup_(1[mhd])$/.exec(String(command[commandName]))?.[1];
+        const statements: unknown[] = command.updates ?? command.deletes ?? command.documents ?? [];
+        if (grain) writes[grain]! += statements.length;
+      }
+      return writes;
     };
     const flush = (n: number) => {
       const now = Date.now();
@@ -1229,6 +1294,28 @@ describe('MongoStore', () => {
       expect(run.length).toBeLessThanOrEqual(30);
       const quiet = await sent((s) => s.jobs.runUniques());
       expect(quiet.length).toBeLessThanOrEqual(1 + 4 * 2);
+    });
+
+    it('sends two commands and writes nothing on a run while the bot is quiet', async () => {
+      await write(flush(5));
+      await store.jobs.runRollups(new Date());
+      const later = Date.now() + 10 * MINUTE;
+      const run = (s: Store) => s.jobs.runRollups(new Date(later), { since: new Date(later - MINUTE) });
+      expect(await sent(run)).toEqual(['find', 'aggregate']);
+      expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
+    });
+
+    it('rewrites no rollup when nothing changed, and only the minute, hour and day of a new event', async () => {
+      await write(flush(50));
+      await store.jobs.runRollups(new Date());
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 0, '1h': 0, '1d': 0 });
+
+      await write([{ id: uuidv7(), ts: Date.now(), type: 'custom', name: 'ticket_opened', props: {}, user: user(1) }]);
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 1, '1h': 1, '1d': 1 });
+
+      const late = Date.now() - 30 * MINUTE;
+      await write([{ id: uuidv7(late), ts: late, type: 'custom', name: 'ticket_opened', props: {}, user: user(2) }]);
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 1, '1h': 1, '1d': 1 });
     });
   });
 });

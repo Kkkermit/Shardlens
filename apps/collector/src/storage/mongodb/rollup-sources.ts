@@ -30,6 +30,7 @@ export interface SourceRow {
 }
 
 interface Aggregatable {
+  readonly collectionName: string;
   aggregate<T extends Document>(pipeline: Document[]): AggregationCursor<T>;
 }
 
@@ -40,7 +41,10 @@ interface RollupSource {
   /** The metrics its documents carry: what recomputing a bucket replaces. */
   metrics: (string | RegExp)[];
   from(c: Collections): Aggregatable;
-  pipeline(apps: string[], from: Date, to: Date, grain: Grain): Document[];
+  /** Its single events of these apps in [from, to): a `$match` that starts on the collection's index. */
+  match(apps: string[], from: Date, to: Date): Document;
+  /** The stages after `match` that make its rows, by `grain`. */
+  group(grain: Grain): Document[];
 }
 
 /** `ackMs` values where each latency bucket after the first starts: the smallest whole ms `bucketOf` puts in it. */
@@ -110,8 +114,8 @@ function latency(name: string, where: Document, dims: Document): RollupSource {
     name,
     metrics: [name],
     from: (c) => c.interactions,
-    pipeline: (apps, from, to, grain) => [
-      { $match: { ...inWindow(apps, from, to), ...where } },
+    match: (apps, from, to) => ({ ...inWindow(apps, from, to), ...where }),
+    group: (grain) => [
       {
         $group: {
           _id: { ...plain(name, dims)(grain), b: ACK_BUCKET, w: '$weight' },
@@ -138,8 +142,8 @@ function counter(
     name,
     metrics,
     from,
-    pipeline: (apps, start, end, grain) => [
-      { $match: inWindow(apps, start, end) },
+    match: inWindow,
+    group: (grain) => [
       {
         $group: {
           _id: weighted ? { ...id(grain), w: '$weight' } : id(grain),
@@ -195,8 +199,8 @@ export const ROLLUP_SOURCES: readonly RollupSource[] = [
     name: 'modals.shown',
     metrics: ['modals.shown'],
     from: (c) => c.interactions,
-    pipeline: (apps, from, to, grain) => [
-      { $match: { ...inWindow(apps, from, to), responseType: 9 } },
+    match: (apps, from, to) => ({ ...inWindow(apps, from, to), responseType: 9 }),
+    group: (grain) => [
       {
         $group: {
           _id: {
@@ -216,8 +220,8 @@ export const ROLLUP_SOURCES: readonly RollupSource[] = [
     name: 'interactions.errors',
     metrics: ['interactions.errors'],
     from: (c) => c.interactionErrors,
-    pipeline: (apps, from, to, grain) => [
-      { $match: inWindow(apps, from, to) },
+    match: inWindow,
+    group: (grain) => [
       {
         $group: {
           _id: {
@@ -236,8 +240,8 @@ export const ROLLUP_SOURCES: readonly RollupSource[] = [
     name: 'rest.calls',
     metrics: ['rest.calls'],
     from: (c) => c.restCalls,
-    pipeline: (apps, from, to, grain) => [
-      { $match: inWindow(apps, from, to) },
+    match: inWindow,
+    group: (grain) => [
       {
         $group: {
           _id: {
@@ -257,8 +261,8 @@ export const ROLLUP_SOURCES: readonly RollupSource[] = [
     name: 'rest.invalid',
     metrics: ['rest.invalid'],
     from: (c) => c.restInvalid,
-    pipeline: (apps, from, to, grain) => [
-      { $match: inWindow(apps, from, to) },
+    match: inWindow,
+    group: (grain) => [
       {
         $project: {
           appId: 1,
@@ -285,8 +289,8 @@ export const ROLLUP_SOURCES: readonly RollupSource[] = [
     name: 'rest.ratelimits',
     metrics: ['rest.ratelimits'],
     from: (c) => c.rateLimits,
-    pipeline: (apps, from, to, grain) => [
-      { $match: inWindow(apps, from, to) },
+    match: inWindow,
+    group: (grain) => [
       {
         $group: {
           _id: plain('rest.ratelimits', { scope: '$scope', route: '$route' })(grain),
@@ -302,8 +306,12 @@ export const ROLLUP_SOURCES: readonly RollupSource[] = [
     name: 'guild events',
     metrics: ['guild.joins', 'guild.leaves', 'guild.unavailable'],
     from: (c) => c.guildEvents,
-    pipeline: (apps, from, to, grain) => [
-      { $match: { '_id.appId': { $in: apps }, '_id.ts': { $gte: from, $lt: to }, '_id.kind': { $in: [1, 2, 3] } } },
+    match: (apps, from, to) => ({
+      '_id.appId': { $in: apps },
+      '_id.ts': { $gte: from, $lt: to },
+      '_id.kind': { $in: [1, 2, 3] },
+    }),
+    group: (grain) => [
       {
         $group: {
           _id: {
