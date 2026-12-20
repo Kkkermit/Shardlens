@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { isDiscordWebhookUrl, maskStoredWebhook, postToDiscordWebhook } from '../discord-webhook.js';
 import { dashboardUrl } from '../env.js';
+import type { AppStateCache } from '../ingest/app-state.js';
 import { UNREADABLE_WEBHOOK } from '../jobs/alerts.js';
 import { TimeZoneName } from '../query/spec.js';
 import { auditCipher } from '../security/crypto.js';
@@ -112,7 +113,7 @@ async function readSettings(deps: Deps, appId: string) {
   };
 }
 
-export async function adminRoutes(app: FastifyInstance, deps: Deps): Promise<void> {
+export async function adminRoutes(app: FastifyInstance, deps: Deps, appState: AppStateCache): Promise<void> {
   const settingsCipher = auditCipher(deps.config.settingsKey);
 
   app.get('/v1/settings', async (req, reply) => {
@@ -156,6 +157,7 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps): Promise<voi
       if (value === null) await deps.store.settings.delete(admin.appId, key);
       else await deps.store.settings.set(admin.appId, key, value as SettingValues[SettingKey]);
     }
+    appState.forget(admin.appId);
     await deps.store.adminAudit.record(admin.appId, admin.userId, 'settings_update', { fields: Object.keys(patch) });
     return readSettings(deps, admin.appId);
   });
