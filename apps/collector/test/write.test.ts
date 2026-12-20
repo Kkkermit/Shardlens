@@ -97,5 +97,7 @@ describe('rows that concurrent batches share', () => {
     expect(new Set(rows.map((row) => row.join('|'))).size).toBe(rows.length);
     // Everyone ran two commands on one day: one row each for the whole bot.
     expect(rows.filter((row) => row[3] === 'global')).toHaveLength(USERS.length);
+    // Only by what the dashboard counts users by, not by language or install type.
+    expect(new Set(rows.map((row) => row[3]))).toEqual(new Set(['global', 'command', 'guild']));
   });
 });

@@ -28,7 +28,15 @@ export function ownsShardZero(client: Client): boolean {
   return shardIds(client).includes(0);
 }
 
-export function gaugeWindow(client: Client, loop: ReturnType<typeof monitorEventLoopDelay> | undefined): EventInput {
+const pingGauges = (client: Client) =>
+  shardPings(client).map((s) => ({ name: 'shard.ping_ms', shard: s.shard, value: s.ping }));
+
+/** `pings`: false when {@link pingWindow} sends them on their own. */
+export function gaugeWindow(
+  client: Client,
+  loop: ReturnType<typeof monitorEventLoopDelay> | undefined,
+  pings: boolean,
+): EventInput {
   const mem = process.memoryUsage();
   const perShard = new Map<number, number>();
   for (const g of client.guilds.cache.values()) {
@@ -36,7 +44,7 @@ export function gaugeWindow(client: Client, loop: ReturnType<typeof monitorEvent
     perShard.set(shard, (perShard.get(shard) ?? 0) + 1);
   }
   const gauges: { name: string; shard?: number; value: number }[] = [
-    ...shardPings(client).map((s) => ({ name: 'shard.ping_ms', shard: s.shard, value: s.ping })),
+    ...(pings ? pingGauges(client) : []),
     ...shardIds(client).map((id) => ({ name: 'shard.guilds', shard: id, value: perShard.get(id) ?? 0 })),
     { name: 'memory.rss_bytes', value: mem.rss },
     { name: 'memory.heap_used_bytes', value: mem.heapUsed },
@@ -49,6 +57,12 @@ export function gaugeWindow(client: Client, loop: ReturnType<typeof monitorEvent
     loop.reset();
   }
   return { id: uuidv7(), ts: Date.now(), type: 'gauge_window', gauges: gauges.slice(0, 500) };
+}
+
+/** Each shard's ping on its own, or `undefined` before any shard has one. */
+export function pingWindow(client: Client): EventInput | undefined {
+  const gauges = pingGauges(client);
+  return gauges.length === 0 ? undefined : { id: uuidv7(), ts: Date.now(), type: 'gauge_window', gauges };
 }
 
 /** `app_info` with Discord's approximate counts, SKUs, dashboard allow-list and the identify budget (shard 0 only). */

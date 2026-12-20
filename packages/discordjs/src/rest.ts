@@ -19,6 +19,7 @@ const OVERFLOW_ROWS = 100;
 const OVERFLOW_ROUTE = '(other)';
 /** The wire format's cap on a rate limit's waits: 30 days, in milliseconds. */
 const MAX_WAIT_MS = 2_592_000_000;
+const MINUTE_MS = 60_000;
 
 type Rest = Client['rest'];
 type MakeRequest = Rest['options']['makeRequest'];
@@ -36,9 +37,69 @@ function isWebResponse(value: unknown): value is Response {
 const nextRequest = new WeakMap<MakeRequest, { next: MakeRequest }>();
 
 export interface RestHooks {
-  /** Builds the `rest_window` event for the period since the last drain, or `undefined` if nothing happened. */
-  drain(): RestWindowInput | undefined;
+  /**
+   * The collector's `rest_window` events: one for each minute that has ended since the last drain, and with `all`,
+   * the current minute's calls so far. A window never spans two minutes, so it lands in the minute its calls were made.
+   */
+  drain(all: boolean): RestWindowInput[];
+  /** With `exporting`, the calls since the last call of this, for exporters; `undefined` when there were none. */
+  drainRecent(): RestWindowInput | undefined;
   uninstall(): void;
+}
+
+/** REST calls counted from `start` on, by method, route and status. */
+class Window {
+  readonly start: number;
+  #rows = new Map<string, RestRow>();
+  #invalid = { count401: 0, count403: 0, count429: 0, shared429: 0 };
+
+  constructor(start: number) {
+    this.start = start;
+  }
+
+  /**
+   * Counts one call (`sharedLimit`: a 429 from a shared rate limit). False when its row didn't fit within the wire
+   * limit, so it wasn't counted.
+   */
+  record(method: string, route: string, status: number, retries: number, ms: number | undefined, sharedLimit: boolean) {
+    if (status === 401) this.#invalid.count401++;
+    else if (status === 403) this.#invalid.count403++;
+    else if (status === 429) {
+      if (sharedLimit) this.#invalid.shared429++;
+      else this.#invalid.count429++;
+    }
+    let row = this.#rows.get(`${method} ${route} ${status}`);
+    if (!row) {
+      const kept = this.#rows.size < MAX_ROWS - OVERFLOW_ROWS ? route : OVERFLOW_ROUTE;
+      const key = `${method} ${kept} ${status}`;
+      row = this.#rows.get(key);
+      if (!row) {
+        if (this.#rows.size >= MAX_ROWS) return false;
+        row = { method, route: kept, status, count: 0, retries: 0, latency: newHistogram() };
+        this.#rows.set(key, row);
+      }
+    }
+    row.count++;
+    row.retries += retries;
+    if (ms !== undefined) observe(row.latency, ms);
+    return true;
+  }
+
+  /** The window as an event that ends at `end` and is stamped `ts`, or `undefined` when no call came. */
+  event(end: number, ts: number): RestWindowInput | undefined {
+    const i = this.#invalid;
+    if (this.#rows.size === 0 && i.count401 + i.count403 + i.count429 + i.shared429 === 0) return undefined;
+    // A clock stepped back can put `ts` before the start: the event stays in the window's own minute.
+    const at = Math.max(ts, this.start);
+    return {
+      id: uuidv7(at),
+      ts: at,
+      type: 'rest_window',
+      windowMs: Math.max(1, end - this.start),
+      rows: [...this.#rows.values()],
+      invalid: i,
+    };
+  }
 }
 
 /**
@@ -56,48 +117,48 @@ export function installRestHooks(
     enqueue: (event: EventInput, priority: 0 | 1 | 2 | 3) => void;
     count: (name: string, error?: unknown) => void;
     safe: <A extends unknown[]>(name: string, fn: (...args: A) => void | Promise<void>) => (...args: A) => void;
+    /** Count calls in windows by the minute for the collector: off when REST metrics are turned off. */
+    windows: boolean;
+    /** Also count them in a window for exporters, which take REST calls more often than the collector. */
+    exporting: boolean;
   },
 ): RestHooks {
   const rest = client.rest;
   const timings = new WeakMap<object, number>();
-  let rows = new Map<string, RestRow>();
-  let invalid = { count401: 0, count403: 0, count429: 0, shared429: 0 };
-  let windowStart = Date.now();
+  const now = Date.now();
+  let minute = new Window(now);
+  let minuteEnd = (Math.floor(now / MINUTE_MS) + 1) * MINUTE_MS;
+  /** Windows of minutes that have ended, waiting for the next drain. */
+  const ended: RestWindowInput[] = [];
+  let recent = opts.exporting ? new Window(now) : undefined;
 
-  const record = (method: string, route: string, status: number, retries: number, ms: number | undefined) => {
-    let row = rows.get(`${method} ${route} ${status}`);
-    if (!row) {
-      const kept = rows.size < MAX_ROWS - OVERFLOW_ROWS ? route : OVERFLOW_ROUTE;
-      const key = `${method} ${kept} ${status}`;
-      row = rows.get(key);
-      if (!row) {
-        if (rows.size >= MAX_ROWS) {
-          opts.count('rest_rows_full');
-          return;
-        }
-        row = { method, route: kept, status, count: 0, retries: 0, latency: newHistogram() };
-        rows.set(key, row);
-      }
-    }
-    row.count++;
-    row.retries += retries;
-    if (ms !== undefined) observe(row.latency, ms);
+  /**
+   * Ends the window when its minute is over, before a call from a later minute is counted in it. It is stamped with
+   * its minute's last millisecond, so the collector counts it in that minute.
+   */
+  const roll = (at: number) => {
+    if (at < minuteEnd) return;
+    const event = minute.event(minuteEnd, minuteEnd - 1);
+    if (event) ended.push(event);
+    minute = new Window(Math.floor(at / MINUTE_MS) * MINUTE_MS);
+    minuteEnd = minute.start + MINUTE_MS;
   };
 
   const onResponse: ResponseListener = opts.safe('restResponse', async (request, response) => {
     const status = response.status;
-    const method = String(request.method ?? 'GET')
-      .toUpperCase()
-      .slice(0, 8);
-    const headersRef = request.options?.headers;
-    const ms = headersRef && typeof headersRef === 'object' ? timings.get(headersRef) : undefined;
-    record(method, normaliseRoute(request.route), status, request.retries ?? 0, ms);
-
-    if (status === 401) invalid.count401++;
-    else if (status === 403) invalid.count403++;
-    else if (status === 429) {
-      if (response.headers.get('x-ratelimit-scope') === 'shared') invalid.shared429++;
-      else invalid.count429++;
+    if (opts.windows) {
+      const method = String(request.method ?? 'GET')
+        .toUpperCase()
+        .slice(0, 8);
+      const headersRef = request.options?.headers;
+      const ms = headersRef && typeof headersRef === 'object' ? timings.get(headersRef) : undefined;
+      const route = normaliseRoute(request.route);
+      const retries = request.retries ?? 0;
+      const sharedLimit = status === 429 && response.headers.get('x-ratelimit-scope') === 'shared';
+      roll(Date.now());
+      let counted = minute.record(method, route, status, retries, ms, sharedLimit);
+      if (recent) counted = recent.record(method, route, status, retries, ms, sharedLimit) && counted;
+      if (!counted) opts.count('rest_rows_full');
     }
 
     const webClone = isWebResponse(response) ? response : undefined;
@@ -227,24 +288,21 @@ export function installRestHooks(
   restOptions.makeRequest = wrapped;
 
   return {
-    drain() {
-      const total = invalid.count401 + invalid.count403 + invalid.count429 + invalid.shared429;
-      if (rows.size === 0 && total === 0) {
-        windowStart = Date.now();
-        return undefined;
+    drain(all) {
+      const at = Date.now();
+      roll(at);
+      const event = all ? minute.event(at, at) : undefined;
+      if (event) {
+        ended.push(event);
+        minute = new Window(at);
       }
-      const now = Date.now();
-      const event: RestWindowInput = {
-        id: uuidv7(now),
-        ts: now,
-        type: 'rest_window',
-        windowMs: Math.max(1, now - windowStart),
-        rows: [...rows.values()],
-        invalid,
-      };
-      rows = new Map();
-      invalid = { count401: 0, count403: 0, count429: 0, shared429: 0 };
-      windowStart = now;
+      return ended.splice(0);
+    },
+    drainRecent() {
+      if (!recent) return undefined;
+      const at = Date.now();
+      const event = recent.event(at, at);
+      recent = new Window(at);
       return event;
     },
     uninstall() {

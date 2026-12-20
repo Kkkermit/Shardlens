@@ -91,6 +91,38 @@ describe.runIf(onPostgres)('rollup runs', () => {
     expect(await rolledUp('raced', bucket)).toBe(2);
   });
 
+  it('rewrites no rollup row when nothing changed, and only the minute, hour and day of a new event', async () => {
+    /** Each rollup row's version: a row that is written again, even with the same values, gets a new one. */
+    const versions = async () => {
+      const res = await h.db.query<{ row: string; xmin: string }>(
+        `SELECT concat_ws(' ', t, metric, bucket, encode(dims_hash, 'hex')) AS row, xmin::text AS xmin
+           FROM (SELECT '1m' AS t, *, xmin FROM rollup_1m UNION ALL SELECT '1h', *, xmin FROM rollup_1h
+                 UNION ALL SELECT '1d', *, xmin FROM rollup_1d) AS r
+          WHERE app_id = $1`,
+        [APP_ID],
+      );
+      return new Map(res.rows.map((r) => [r.row, r.xmin]));
+    };
+    const ts = Date.now() - 20_000;
+    await custom('steady', ts);
+    await custom('steady_beside', ts);
+    await h.store.jobs.runRollups();
+    const first = await versions();
+    expect([...first.keys()].filter((row) => row.includes('custom.steady'))).toHaveLength(6);
+
+    await h.store.jobs.runRollups();
+    expect(await versions()).toEqual(first);
+
+    await custom('steady', ts + 1);
+    await h.store.jobs.runRollups();
+    const rewritten = [...(await versions())].filter(([row, xmin]) => first.get(row) !== xmin);
+    expect(rewritten.map(([row]) => row.split(' ').slice(0, 2).join(' ')).sort()).toEqual([
+      '1d custom.steady',
+      '1h custom.steady',
+      '1m custom.steady',
+    ]);
+  });
+
   it('skips rows the database cannot aggregate, and still rolls up every other metric', async () => {
     const ts = Date.now() - 20_000;
     for (let i = 0; i < 2; i++) {

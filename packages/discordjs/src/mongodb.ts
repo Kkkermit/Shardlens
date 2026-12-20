@@ -2,6 +2,9 @@ import type { Logger } from '@shardlens/core';
 import type { Client } from 'discord.js';
 import type { MongoDBOptions } from './options.js';
 
+/** The `mongodb` option once checked: a connection string is there. */
+export type CheckedMongoDBOptions = MongoDBOptions & { uri: string };
+
 /** What `@shardlens/collector/mongodb` hands back (the SDK has no build dependency on the collector). */
 interface InBotCollector {
   fetch: typeof fetch;
@@ -12,7 +15,7 @@ interface InBotCollector {
 
 export interface CollectorModule {
   startMongoCollector(
-    options: MongoDBOptions & { appId: string; mode?: 'audit' | 'privacy' | undefined },
+    options: CheckedMongoDBOptions & { appId: string; mode?: 'audit' | 'privacy' | undefined },
   ): Promise<InBotCollector>;
 }
 
@@ -32,7 +35,7 @@ const isTimeout = (reason: unknown) => (reason as { name?: unknown } | null)?.na
  */
 export class MongoDBCollector {
   readonly #client: Client;
-  readonly #settings: MongoDBOptions;
+  readonly #settings: CheckedMongoDBOptions;
   readonly #mode: 'audit' | 'privacy' | undefined;
   readonly #logger: Logger;
   readonly #load: () => Promise<CollectorModule>;
@@ -42,7 +45,7 @@ export class MongoDBCollector {
 
   constructor(
     client: Client,
-    settings: MongoDBOptions,
+    settings: CheckedMongoDBOptions,
     mode: 'audit' | 'privacy' | undefined,
     logger: Logger,
     load: () => Promise<CollectorModule> = () => import(COLLECTOR_MODULE) as Promise<CollectorModule>,

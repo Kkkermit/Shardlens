@@ -5,7 +5,7 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
 createShardlens(client, {
   mongodb: {
-    uri: process.env.MONGODB_URI!,
+    uri: process.env.MONGODB_URI,
     // Serves the dashboard from the bot. It logs a one-time sign-in link when it starts.
     dashboard: { port: 8080 },
   },

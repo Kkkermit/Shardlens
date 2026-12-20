@@ -9,6 +9,7 @@ import { containsNul } from '@shardlens/schema';
 import Fastify, { type FastifyInstance, type FastifyRequest, LogController } from 'fastify';
 import { ZodError } from 'zod';
 import type { Config } from './env.js';
+import { AppStateCache } from './ingest/app-state.js';
 import type { LiveHub } from './live.js';
 import { QueryError } from './query/error.js';
 import { adminRoutes } from './routes/admin.js';
@@ -182,12 +183,14 @@ export async function buildServer(deps: Deps): Promise<FastifyInstance> {
 
   // Ingest and the webhook receiver replace the JSON parser (they need the raw body), so every group of routes gets
   // its own encapsulated scope.
-  await app.register(async (scope) => ingestRoutes(scope, deps));
+  // Shared by ingest, which reads it for every batch, and the settings route, which forgets an app it changed.
+  const appState = new AppStateCache(deps.store);
+  await app.register(async (scope) => ingestRoutes(scope, deps, appState));
   await app.register(async (scope) => apiRoutes(scope, deps));
   await app.register(async (scope) => authRoutes(scope, deps));
   await app.register(async (scope) => discordEventRoutes(scope, deps));
   await app.register(async (scope) => privacyRoutes(scope, deps));
-  await app.register(async (scope) => adminRoutes(scope, deps));
+  await app.register(async (scope) => adminRoutes(scope, deps, appState));
   await app.register(async (scope) => reportRoutes(scope, deps));
 
   const dir = deps.config.dashboard ? dashboardDir(deps.config) : undefined;

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Event } from '@shardlens/schema';
 import { Binary, type Collection, type Document, type OptionalUnlessRequiredId, UUID } from 'mongodb';
 import { COMMAND_SCOPE, INSTALL, KIND, MEMBER_TIER, OUTCOME, parseUserHash } from '../../../ingest/codes.js';
+import { ServerActivity } from '../../../ingest/server-activity.js';
 import type { IngestContext, IngestItem, IngestStorage, SealedActor, WriteResult } from '../../store.js';
 import type {
   AppInfoDoc,
@@ -110,7 +111,12 @@ const isGuildEvent = (e: Ordered): e is GuildEvent => GUILD_EVENTS.has(e.type);
  * batch repeats harmlessly, so a batch that failed partway is completed by the SDK sending it again. The collections
  * are written concurrently, one round trip each: insertMany for single events, bulkWrite for upserts.
  */
-async function writeEvents(m: Mongo, ctx: IngestContext, items: readonly IngestItem[]): Promise<WriteResult> {
+async function writeEvents(
+  m: Mongo,
+  ctx: IngestContext,
+  items: readonly IngestItem[],
+  serverActivity?: ServerActivity,
+): Promise<WriteResult> {
   const { c } = m;
   const { appId } = ctx;
   const result = emptyResult();
@@ -150,8 +156,8 @@ async function writeEvents(m: Mongo, ctx: IngestContext, items: readonly IngestI
   let singleRowEvents = 0;
 
   /**
-   * One run's unique-user documents (everyone, the command, the server, plus `extra` scopes) and, unless it was
-   * autocomplete, the server's first and last activity.
+   * One run's unique-user documents: everyone, the command and the server, the scopes the dashboard counts users by.
+   * Unless it was autocomplete, also the server's first and last activity.
    */
   const countRun = (
     user: { period: string; bytes: Buffer },
@@ -159,13 +165,11 @@ async function writeEvents(m: Mongo, ctx: IngestContext, items: readonly IngestI
     command: string | undefined,
     guild: string | undefined,
     activity: boolean,
-    extra: readonly [string, string][],
   ) => {
     const day = ts.toISOString().slice(0, 10);
     const scopes: [string, string][] = [['global', '*']];
     if (command) scopes.push(['command', command]);
     if (guild) scopes.push(['guild', guild]);
-    scopes.push(...extra);
     const hash = new Binary(user.bytes);
     const hex = user.bytes.toString('hex');
     for (const [scope, key] of scopes) {
@@ -255,9 +259,7 @@ async function writeEvents(m: Mongo, ctx: IngestContext, items: readonly IngestI
           }),
         );
         const command = e.kind === 'autocomplete' ? undefined : e.command;
-        const extra: [string, string][] = [['locale', e.locale]];
-        if (e.install) extra.push(['install', e.install]);
-        countRun(user, ts, command, e.guild, e.kind !== 'autocomplete', extra);
+        countRun(user, ts, command, e.guild, e.kind !== 'autocomplete');
         recordActor(actor, e, ts, KIND[e.kind], e.customId, e.ackMs);
         break;
       }
@@ -298,7 +300,7 @@ async function writeEvents(m: Mongo, ctx: IngestContext, items: readonly IngestI
             weight: weight(e.weight),
           }),
         );
-        countRun(user, ts, e.command, e.guild, true, []);
+        countRun(user, ts, e.command, e.guild, true);
         recordActor(actor, e, ts, KIND.message_command, undefined, undefined);
         break;
       }
@@ -493,7 +495,9 @@ async function writeEvents(m: Mongo, ctx: IngestContext, items: readonly IngestI
     (async () => {
       await applyOrdered(m, ctx, ordered, result);
       // After joins and leaves: a run after a removal in the same batch doesn't count.
-      await recordCommandActivity(m, appId, commandRuns);
+      const runs = serverActivity ? serverActivity.due(appId, commandRuns) : commandRuns;
+      await recordCommandActivity(m, appId, runs);
+      serverActivity?.written(appId, runs);
     })(),
   ]);
   const failed = settled.find((s) => s.status === 'rejected');
@@ -715,8 +719,9 @@ async function writeEachEvent(m: Mongo, ctx: IngestContext, items: readonly Inge
 }
 
 export function mongoIngest(m: Mongo): IngestStorage {
+  const serverActivity = new ServerActivity();
   return {
-    write: (ctx, items) => writeEvents(m, ctx, items),
+    write: (ctx, items) => writeEvents(m, ctx, items, serverActivity),
     writeEach: (ctx, items) => writeEachEvent(m, ctx, items),
   };
 }

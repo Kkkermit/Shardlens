@@ -8,6 +8,7 @@ sidebar:
 import { Aside, Code, TabItem, Tabs } from '@astrojs/starlight/components';
 import mongodb from '../../../../snippets/mongodb.ts?raw';
 import mongodbDashboard from '../../../../snippets/mongodb-dashboard.ts?raw';
+import mongodbRetention from '../../../../snippets/mongodb-retention.ts?raw';
 import CopyPrompt from '../../../components/CopyPrompt.astro';
 import install from '../../../../prompts/install.md?raw';
 
@@ -39,7 +40,8 @@ connection string names (`mongodb+srv://…/mybot` uses `mybot`), or in a databa
 none. If your bot picks its database with a separate setting (mongoose's `dbName`, say), or its database user may use
 one database only, pass it too: `mongodb: { uri: process.env.MONGODB_URI, database: 'mybot' }`, and
 `npx shardlens dashboard --database mybot`. Shardlens opens at most 5 connections per process (10 while it serves the
-dashboard), beside your bot's own; a `maxPoolSize` in the connection string sets another limit.
+dashboard), beside your bot's own, and closes one that has been idle for a minute; `maxPoolSize` and `maxIdleTimeMS`
+in the connection string set other limits.
 
 ### Sharded bots
 
@@ -125,7 +127,7 @@ dashboard off (`SHARDLENS_DASHBOARD=off`) if you want none of its pages, and a r
 
 | Collection                                   | What it holds                                                        |
 | -------------------------------------------- | -------------------------------------------------------------------- |
-| `shardlens_interactions` and other events    | Single events (commands, REST calls, rate limits, custom events, …), kept 35 days by default |
+| `shardlens_interactions` and other events    | Single events (commands, REST calls, rate limits, custom events, …), kept 35 days unless [you choose fewer](#keep-fewer-days) |
 | `shardlens_rollup_1m`, `_1h`, `_1d`          | Counts by minute (14 days), hour (13 months) and day (for good): what long-range charts read |
 | `shardlens_guilds`, `shardlens_guild_events` | The servers the bot is in, and joins and removals                    |
 | `shardlens_uniques`, `shardlens_unique_counts` | Unique-user counts, from hashed users                              |
@@ -133,8 +135,8 @@ dashboard off (`SHARDLENS_DASHBOARD=off`) if you want none of its pages, and a r
 | `shardlens_secrets`                          | The keys and secrets generated on the first start                    |
 | `shardlens_settings`, `_alert_rules`, `_reports`, `_api_keys`, `_sessions`, … | What you set in the dashboard |
 
-Change how long single events are kept in **Settings → Data retention** (7 to 90 days). Unused collections cost
-nothing. To remove Shardlens, stop the bot and drop the collections that start with `shardlens_`.
+Unused collections cost nothing. To remove Shardlens, stop the bot and drop the collections that start with
+`shardlens_`.
 
 ## Privacy and secrets
 
@@ -156,13 +158,29 @@ The free tier allows 512 MB of storage and 100 operations a second.
 
 - **Operations** are far off for most bots. Each process writes a batch about every 5 seconds, a few operations whatever
   the number of events in it; the background jobs add a few a minute, and live tiles cost nothing while no dashboard
-  is open.
-- **Storage** is what fills, mostly with single events, which go after the days set in **Settings → Data retention**.
-  A slash command takes about 360 bytes uncompressed (about 150 on disk), with its share of the unique-user counts and
-  rollups on top. At the default 35 days that is room for roughly 30,000 commands a day; at 14 days, about 75,000.
-  Counts by hour and day stay small for years.
+  is open. REST calls are written once a minute, a document per method, route and status, and SDK health once a minute.
+- **Storage** is what fills, mostly with single events, which the daily job deletes once they are older than the
+  days they are kept. A slash command takes about 360 bytes uncompressed (about 150 on disk), with its share of the
+  unique-user counts and rollups on top. At the default 35 days that is room for roughly 30,000 commands a day; at 14
+  days, about 75,000. Counts by hour and day stay small for years.
 
 Past that, keep single events for fewer days, or move to a paid tier.
+
+### Keep fewer days
+
+Single events are kept 35 days by default. Fewer days take less space, and the daily job has fewer to delete. Choose
+the number in your bot's code, 7 to 90:
+
+<Code code={mongodbRetention} lang="ts" title="bot.ts" mark={10} />
+
+Each process applies it as it starts, so it wins over **Settings → General**: a dashboard the bot serves shows the
+number there but can't change it. `npx shardlens dashboard` doesn't know the number, so a change made there lasts only
+until the bot next starts. Give every process the same number, or leave it out to choose in Settings instead. The
+collector image takes the same setting as `SHARDLENS_RAW_RETENTION_DAYS`.
+
+What it trades: charts by hour and day are kept regardless, so long-range charts and totals don't change. Command and
+server details, funnels and retention cohorts read single events, so they reach back only as far as single events are
+kept. Events that arrive older than that (from a long outage) are refused.
 
 ## Compared with the other setups
 
