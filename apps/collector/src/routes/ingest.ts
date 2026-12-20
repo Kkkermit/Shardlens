@@ -134,7 +134,7 @@ export async function ingestRoutes(app: FastifyInstance, deps: Deps): Promise<vo
         const keepDays = Math.min(ACCEPT_BACK_DAYS, appRecord?.rawRetentionDays ?? ACCEPT_BACK_DAYS);
         const oldest = now - (keepDays - 1) * 86_400_000;
         // Events written to gauges must also fit the gauge table's shorter window, or the insert would fail the batch.
-        const gaugeDays = Math.min(keepDays, RETENTION_DAYS.gauges as number);
+        const gaugeDays = Math.min(keepDays, RETENTION_DAYS.gauges);
         const oldestGauge = now - (gaugeDays - 1) * 86_400_000;
         const items: IngestItem[] = [];
         parsed.events.forEach((event, i) => {

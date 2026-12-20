@@ -135,7 +135,7 @@ async function main() {
   const start = now - 30 * DAY;
   // Gauges are kept for less than the history seeded here; older ones would be refused. The hour of margin covers
   // the time the seeding itself takes.
-  const oldestGauge = now - ((RETENTION_DAYS.gauges as number) - 1) * DAY + 3_600_000;
+  const oldestGauge = now - (RETENTION_DAYS.gauges - 1) * DAY + 3_600_000;
 
   // Fictional data must never be mixed into a real bot's analytics.
   if (!(await store.demo.isEmpty(appId)) && !process.argv.includes('--force')) {
