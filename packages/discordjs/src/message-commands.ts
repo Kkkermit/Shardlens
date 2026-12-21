@@ -1,9 +1,10 @@
 import { compact, cutText, errorClass, errorCode, redactSecrets, uuidv7 } from '@shardlens/core';
 import type { EventInput } from '@shardlens/schema';
 import type { Message } from 'discord.js';
+import { shardForGuild } from './guilds.js';
 import type { ShardlensOptions } from './options.js';
 import { auditActor, capturedValues, memberTier } from './run-details.js';
-import { clampedInt, shardForGuild } from './util.js';
+import { clampedInt } from './values.js';
 
 type MessageCommandInput = Extract<EventInput, { type: 'message_command' }>;
 

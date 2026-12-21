@@ -1,4 +1,5 @@
 import type { FastifyInstance, InjectOptions } from 'fastify';
+import { untilAborted } from './sdk-api/fetch.js';
 
 /** Statuses whose response has no body: `Response` refuses one. */
 const NO_BODY = new Set([204, 205, 304]);
@@ -33,13 +34,4 @@ export function inProcessFetch(app: FastifyInstance, apiKey: string): typeof fet
     const empty = NO_BODY.has(res.statusCode) || request.method === 'HEAD';
     return new Response(empty ? null : res.rawPayload, { status: res.statusCode, headers: out });
   };
-}
-
-/** `promise`, or a rejection with the signal's reason as soon as it aborts. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-  });
 }

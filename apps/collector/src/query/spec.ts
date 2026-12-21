@@ -98,10 +98,7 @@ export const QuerySpec = z.discriminatedUnion('kind', [
     kind: z.literal('series'),
     metric: SeriesMetric,
     /** For `custom`: the event name. */
-    name: z
-      .string()
-      .regex(/^[a-z][a-z0-9_]{0,63}$/)
-      .optional(),
+    name: CustomName.optional(),
     range: Range,
     interval: z.enum(['minute', 'hour', 'day', 'week', 'month']),
     groupBy: Dimension.optional(),
@@ -113,10 +110,7 @@ export const QuerySpec = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('top'),
     metric: SeriesMetric,
-    name: z
-      .string()
-      .regex(/^[a-z][a-z0-9_]{0,63}$/)
-      .optional(),
+    name: CustomName.optional(),
     range: Range,
     groupBy: Dimension,
     stat: Stat.default('count'),

@@ -9,9 +9,10 @@ import {
 } from '@shardlens/core';
 import type { EventInput } from '@shardlens/schema';
 import type { Interaction } from 'discord.js';
+import { shardForGuild } from './guilds.js';
+import { LruMap } from './lru-map.js';
 import type { ShardlensOptions } from './options.js';
 import { auditActor, capturedValues, memberTier } from './run-details.js';
-import { LruMap, shardForGuild } from './util.js';
 
 type InteractionInput = Extract<EventInput, { type: 'interaction' }>;
 type InteractionBase = Omit<InteractionInput, 'user' | 'outcome'>;

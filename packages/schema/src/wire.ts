@@ -226,7 +226,10 @@ export const HISTOGRAM_BUCKETS = 40;
  */
 export const Histogram = z.array(z.number().int().nonnegative().max(1e9)).length(HISTOGRAM_BUCKETS);
 
-/** REST calls since the previous window, counted by method, route and status. */
+/**
+ * REST calls counted by method, route and status. A window ends with its UTC minute at the latest, and is stamped
+ * within it: the SDK sends one a minute, and one with what is counted so far when flushed or shut down.
+ */
 export const RestWindow = Base.extend({
   type: z.literal('rest_window'),
   windowMs: z.number().int().positive(),
@@ -271,7 +274,7 @@ export const InvalidRequestWarning = Base.extend({
   remainingTime: z.number(),
 });
 
-/** Process and gateway gauges, sampled every 30 seconds. */
+/** Process and gateway gauges, sampled every 30 seconds unless `gaugeIntervalMs` says otherwise. */
 export const GaugeWindow = Base.extend({
   type: z.literal('gauge_window'),
   gauges: z
@@ -339,7 +342,10 @@ export const AppInfo = Base.extend({
   libVersion: z.string().max(32),
 });
 
-/** The sending SDK's own health, added to every batch. */
+/**
+ * The sending SDK's own health, added to the first batch, then to one batch a minute, and sooner when a new kind of
+ * problem (a drop reason, a failed send, an internal error) appears.
+ */
 export const SdkHealth = Base.extend({
   type: z.literal('sdk_health'),
   queueDepth: z.number().int(),

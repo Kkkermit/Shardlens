@@ -83,6 +83,8 @@ export interface AppStorage {
   update(appId: string, changes: Partial<AppRecord>): Promise<void>;
   /** `true` when the mode was another before. */
   setMode(appId: string, mode: AppMode): Promise<boolean>;
+  /** `true` when single events were kept another number of days before. */
+  setRawRetentionDays(appId: string, days: number): Promise<boolean>;
   meta(appId: string): Promise<AppMeta | undefined>;
   /**
    * Whether the user owns the application or is on its team, as the bot last reported (`app_info`). `undefined` when
@@ -682,8 +684,15 @@ export interface JobStorage {
    * The every-minute rollup run: recomputes minute, hour and day rollups for recent minutes and for minutes late events
    * marked (at most 6 hours of those per run), newest first. A rollup that fails on its data (an overflowing sum) is
    * skipped and listed instead of stopping the others. `since` is when the previous run started.
+   *
+   * `days: false` leaves today's day rollups behind their hours, and records the day in storage. A run with
+   * `days` (the default) recomputes every recorded day whole, so a day left behind is caught up by the next such run,
+   * whichever process makes it.
    */
-  runRollups(now?: Date, opts?: { since?: Date | undefined }): Promise<{ windows: number; skipped: string[] }>;
+  runRollups(
+    now?: Date,
+    opts?: { since?: Date | undefined; days?: boolean | undefined },
+  ): Promise<{ windows: number; skipped: string[] }>;
   /**
    * Recomputes rollups for [from, to): minutes for the last 14 days, hours and days from those, and from single events
    * while they are kept for older periods. Periods older than raw retention are left alone.

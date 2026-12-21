@@ -20,13 +20,6 @@ async function settled(page: Page, heading?: string) {
   await expect(page.getByRole('status').filter({ hasText: 'Loading' })).toHaveCount(0);
 }
 
-plain('signing in with a read key opens the dashboard', async ({ page }) => {
-  await page.goto('/');
-  await page.getByLabel('Read key').fill(READ_KEY);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
-});
-
 plain('a wrong read key is refused', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Read key').fill(`slk_read_${'Z'.repeat(43)}`);

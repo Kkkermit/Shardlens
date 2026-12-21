@@ -1,3 +1,5 @@
+import { MAX_COMMAND_NAME } from './commands';
+
 /** A Discord ID the collector accepts: 17 to 19 digits, within a signed 64-bit integer (the API's own rule). */
 const SNOWFLAKE = /^(?:\d{17,18}|[1-8]\d{18}|9[01]\d{17})$/;
 
@@ -16,7 +18,9 @@ export function changedFields<T extends object>(current: T, next: Partial<T>): P
 export function activityFilterError(filters: { command: string; guild: string; user: string }): string {
   const guild = filters.guild.trim();
   const user = filters.user.trim();
-  if (filters.command.trim().length > 32) return 'A command name is at most 32 characters.';
+  if (filters.command.trim().length > MAX_COMMAND_NAME) {
+    return `A command name is at most ${MAX_COMMAND_NAME} characters.`;
+  }
   if (guild !== '' && !isSnowflake(guild)) return 'A server ID is 17 to 19 digits.';
   if (user !== '' && !isSnowflake(user)) return 'A user ID is 17 to 19 digits.';
   return '';

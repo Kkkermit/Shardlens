@@ -1,10 +1,10 @@
 import type { Db } from '../../db.js';
 import type { JobStorage } from '../store.js';
 import { postgresLeader } from './leader.js';
-import { dropExpiredPartitions, ensurePartitionsPatiently } from './partitions.js';
+import { dropExpiredPartitions, ensurePartitionsPatiently, type Retention } from './partitions.js';
 import { backfillRollups, rawRetentionDays, runRollups, runUniques } from './rollups.js';
 
-async function retentionSettings(db: Db): Promise<{ rawDays: number; auditDays: number }> {
+async function retentionSettings(db: Db): Promise<Retention> {
   const audit = await db.query<{ days: number | null }>(
     "SELECT max((value #>> '{}')::int) AS days FROM settings WHERE key = 'audit_retention_days'",
   );

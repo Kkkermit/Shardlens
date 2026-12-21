@@ -67,8 +67,8 @@ function raw() {
 }
 
 /** The memory run keeps the collector "down" so the queue fills up instead of draining. */
-const downFetch = async (input, init) => {
-  if (String(input).endsWith('/v1/config')) return fakeFetch(input, init);
+const downFetch = async (input) => {
+  if (String(input).endsWith('/v1/config')) return fakeFetch(input);
   throw new TypeError('collector down');
 };
 

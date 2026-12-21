@@ -18,7 +18,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { startCollector } from './app.js';
-import type { Config } from './env.js';
+import { type Config, RawRetentionDays } from './env.js';
 import { applyMigrations } from './migrate.js';
 import { PG_COMPATIBLE_PARSERS, pgliteDb } from './storage/pglite.js';
 import { PostgresStore } from './storage/postgres/store.js';
@@ -40,6 +40,8 @@ export interface EmbeddedCollectorOptions {
    * to choose audit mode when `dashboard` is `false`; `'audit'` also needs `auditKey`. Left out, Settings decides.
    */
   mode?: 'privacy' | 'audit' | undefined;
+  /** Days single events are kept, 7 to 90, decided here instead of in the dashboard's Settings (default 35). */
+  rawRetentionDays?: number | undefined;
   /** Port for the dashboard and API. Default 8080. */
   port?: number | undefined;
   /** Address to listen on. Default `127.0.0.1`: only this machine can reach the dashboard. */
@@ -152,6 +154,9 @@ export async function startEmbeddedCollector(options: EmbeddedCollectorOptions):
   if (options.mode === 'audit' && !options.auditKey) {
     throw new Error("startEmbeddedCollector: mode 'audit' needs auditKey");
   }
+  if (options.rawRetentionDays !== undefined && !RawRetentionDays.safeParse(options.rawRetentionDays).success) {
+    throw new Error('startEmbeddedCollector: rawRetentionDays must be a whole number of days from 7 to 90');
+  }
   if (typeof options.sink?.to === 'string' && !SINK_URL.test(options.sink.to)) {
     throw new Error('startEmbeddedCollector: sink.to must be a mongodb:, mysql:, mariadb:, postgres: or sqlite: URL');
   }
@@ -186,6 +191,7 @@ export async function startEmbeddedCollector(options: EmbeddedCollectorOptions):
       readKey: secrets.readKey,
       activityKey: secrets.activityKey,
       mode: options.mode,
+      rawRetentionDays: options.rawRetentionDays,
       dashboard: options.dashboard ?? true,
       extraAdmins: [...(options.extraAdmins ?? [])],
       trustProxy: options.trustProxy ?? false,
@@ -197,7 +203,7 @@ export async function startEmbeddedCollector(options: EmbeddedCollectorOptions):
       sink: options.sink,
     };
     const collector = await startCollector(config, new PostgresStore(db), migrationsApplied);
-    const listening = new URL(collector.address ?? `http://${host}:${port}`);
+    const listening = new URL(collector.address);
     // The SDK talks to the loopback address even when the dashboard listens more widely.
     const url = `http://127.0.0.1:${listening.port}`;
     let closed: Promise<void> | undefined;
