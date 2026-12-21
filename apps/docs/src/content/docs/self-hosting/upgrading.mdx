@@ -10,8 +10,9 @@ import { Steps } from '@astrojs/starlight/components';
 ## On your bot's MongoDB
 
 Update the packages in your bot (`npm install @shardlens/discordjs@latest @shardlens/collector@latest`) and restart
-it. A release that changes the collections' indexes creates them on the first start, once; nothing else to run. Update
-every process of a sharded bot together, and the collector image too if you run one on the same database.
+it. A release that changes the collections' indexes, or how their documents are laid out, makes the change on the first
+start, once; nothing else to run. Update every process of a sharded bot together, and the collector image too if you
+run one on the same database.
 
 ## Upgrading the collector
 
@@ -37,6 +38,25 @@ upgraded at once. Migrations only move forward, and a collector refuses to start
 newer one. To roll back, restore the backup you took and run the previous image with the settings it understands: a
 1.0 collector refuses `SHARDLENS_TRUST_PROXY` set to a number of proxies (`1`, which the Compose and Render templates
 use from 1.1), so set it back to `true` there.
+
+## From 1.3 to 1.4
+
+- **On MongoDB, update every process of the bot together**, and a collector image on the same database too. The first
+  start upgrades the rollups already stored to a smaller layout, in one process while the others start as usual. An
+  older collector reads percentiles from upgraded rollups wrong, and as the job leader it would leave upgraded minutes
+  out of the hours and days it recomputes.
+- **On PostgreSQL, migration 014** adds `rollup_days_behind`, the days whose daily totals are still to be refreshed. As
+  with any migration, an older collector then refuses the database: roll back by restoring a backup.
+- **Today's daily totals are refreshed every 15 minutes**, not every minute. Only ranges that start more than 13 months
+  back and the weekly server cohorts read them; every other chart is still about a minute behind.
+- **Unique users are recounted every 15 minutes**, not every 5, and are counted only by what the dashboard shows
+  (everyone, each command, each server). Counts by language and install type were stored but never shown.
+- **A raw retention set in code or the environment** (`rawRetentionDays`, `SHARDLENS_RAW_RETENTION_DAYS`) wins over
+  **Settings → General**, which then shows it but can't change it.
+- **With `mongodb` and no `dashboard`**, the collector in the bot runs no HTTP server: `collector.fetch` answers only
+  what the SDK asks for (`/v1/config`, `/v1/ingest`, `/v1/privacy/erase`).
+- **The SDK** sends REST calls and its health to the collector once a minute (exporters still get REST calls at every
+  flush), and gauges every 30 seconds, or every minute with `mongodb`, unless `gaugeIntervalMs` says otherwise.
 
 ## From 1.0 to 1.1
 
