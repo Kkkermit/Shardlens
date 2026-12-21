@@ -1,5 +1,17 @@
 # audit-mode-example
 
+## 0.0.4
+
+### Patch Changes
+
+- Updated dependencies [af18886]
+- Updated dependencies [af18886]
+- Updated dependencies [af18886]
+- Updated dependencies [af18886]
+- Updated dependencies [af18886]
+- Updated dependencies [af18886]
+  - @shardlens/discordjs@1.3.0
+
 ## 0.0.3
 
 ### Patch Changes

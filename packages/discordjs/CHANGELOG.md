@@ -1,5 +1,55 @@
 # @shardlens/discordjs
 
+## 1.3.0
+
+### Minor Changes
+
+- af18886: `gaugeIntervalMs` sets how often process and gateway gauges are sent: memory, event-loop delay, cache sizes, and each
+  shard's ping and server count. The default stays 30 seconds, at which a process with one shard stores 7 rows or
+  documents a window, about 20,000 a day, kept 30 days; a longer interval stores less. With the `mongodb` option, where
+  every write lands in your own database, gauges default to once a minute and batches to every 10 seconds. It takes 10 seconds to an hour,
+  and a value that isn't a number gives the default. Above a minute, shard pings still go every 30 seconds, so the
+  dashboard and the "Shards not reporting" alert don't take a quiet shard for a down one. `disable: ['process']` still
+  turns gauges off.
+- af18886: Choose how many days single events (commands, REST calls, custom events, …) are kept from your code or the collector's
+  environment, instead of the dashboard's Settings. They are most of what Shardlens stores, so fewer days take less space
+  and, on MongoDB, fewer deletes:
+
+  ```ts
+  createShardlens(client, { mongodb: { uri: process.env.MONGODB_URI!, rawRetentionDays: 14 } });
+  ```
+
+  - `rawRetentionDays` (7 to 90) on the SDK's `mongodb` option, on `startMongoCollector` and on `startEmbeddedCollector`,
+    and `SHARDLENS_RAW_RETENTION_DAYS` for the collector image. Each process applies it as it starts and records the
+    change in the admin audit, as `SHARDLENS_MODE` does for the mode.
+  - A dashboard served by a collector given the number shows it in **Settings → General** but can't change it:
+    `GET /v1/settings` answers `rawRetentionDaysSetByEnvironment`, and `PUT /v1/settings` refuses another number with a
+    409 `raw_retention_set_by_environment`.
+
+  Charts by hour and day are kept regardless; command and server details, funnels and retention cohorts reach back only
+  as far as single events are kept.
+
+### Patch Changes
+
+- af18886: Fewer database writes, whatever your bot does. REST calls are sent once a minute instead of at every flush (every
+  5 seconds by default): one window per minute, stamped within the minute its calls were made, so a bot calling 7 routes
+  writes 7 rows or documents a minute for them instead of about 84, and charts show the same numbers (they read REST
+  calls by the minute at the finest). `lens.flush()` and `shutdown()` still send the calls counted so far. SDK health
+  goes with the first batch, then once a minute, and at once when a new kind of problem appears (a drop, a failed send,
+  an internal error), instead of with every batch: one write a minute instead of twelve. Prometheus and OpenTelemetry
+  exporters still get REST calls at every flush.
+- af18886: With the `mongodb` option, `shutdown()` now returns within its `timeoutMs` even when MongoDB has stopped answering.
+  It used to wait for the in-bot collector to close, which with an unresponsive server took half a minute or more and
+  held up the bot's own shutdown. The collector finishes closing in the background.
+- af18886: A `mongodb.rawRetentionDays` the collector can't use, such as a string or `NaN` read from an environment variable, is
+  now ignored with a warning, and the dashboard's setting is used. The in-bot collector used to refuse to start with it,
+  so nothing was recorded, behind a warning that said MongoDB couldn't be reached.
+- af18886: `mongodb: { uri: process.env.MONGODB_URI, ... }` type-checks: `uri` may be undefined, as an environment variable is
+  when it isn't set. As with `mongodb: process.env.MONGODB_URI`, the SDK then warns once and records nothing.
+- Updated dependencies [af18886]
+- Updated dependencies [af18886]
+  - @shardlens/core@1.3.0
+
 ## 1.2.0
 
 ### Minor Changes
