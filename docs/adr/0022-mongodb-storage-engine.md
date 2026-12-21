@@ -110,6 +110,8 @@ most of it. A simulated day of a personal bot (1,000 commands over 8 commands an
 through `ingest.write`, then `backfillRollups`) left 1,535 hourly documents of 680 bytes, plus 75 bytes of index each:
 about 460 MB after 13 months. Two fields were most of a document: the latency histogram, all 40 buckets (321 bytes,
 nearly all zeros on either side of a few hundred milliseconds), and `dimsKey` (99 bytes), the dimensions again as JSON.
+Leaving off the empty buckets at the end of a histogram, which came first, brought the same day to 1,529 documents of
+about 500 bytes: about 350 MB after 13 months.
 
 Rollups are now written in layout 2:
 
@@ -120,13 +122,17 @@ Rollups are now written in layout 2:
 - `dimsKey` is gone. `_id` still hashes it, worked out from `dims`, so a document keeps its `_id` from one layout to the
   other and an upgrade rewrites it in place. `dims` is stored in name order, as parsing a `dimsKey` gives it, so the
   rollup job finds a group's minutes (or hours) by `dims` in layout 2 and by `dimsKey` in layout 1, and adds them up
-  grouped by `dims` sorted on the server, which brings both layouts together. That costs the every-minute run about a
-  third more time at 30,000 commands a day (80 to 110 ms on a local server).
+  grouped by `dims` sorted on the server, which brings both layouts together. That cost the every-minute run about a
+  third more time at 30,000 commands a day (80 to 110 ms on a local server) while it still recomputed every group of
+  its hours; it now regroups only the groups whose minutes changed.
+- The job writes a document only when it differs from what is stored, field by field and in order, so a layout 1
+  document that a recompute covers counts as changed and is written in layout 2, once.
 - Dimensions that are `null` stay. Leaving them out saved 0.2% on the same day, and would have changed `_id`s, which
   can't be rewritten in one step.
 
-The same day now takes 289 bytes per hourly document and the same indexes: 52% less for hours, 51% across the three
-rollup collections, about 220 MB after 13 months.
+The same day now takes 287 bytes per hourly document and the same indexes: 52% less for hours than at first, and 37%
+less than with only the end of each histogram left off, as across the three rollup collections. Hourly rollups come to
+about 215 MB after 13 months.
 
 `LAYOUT_VERSION` now covers what documents hold as well as indexes. A start that finds the database at an older layout
 upgrades its rollups with update pipelines: the server works each document out from what it holds at that moment, so a
@@ -134,7 +140,9 @@ recompute landing alongside is never undone. It goes 1,000 documents an update, 
 (`rollup_layout`) so that the processes of a bot starting together don't all do it; the others start as usual. Thirteen
 months of that bot's hourly rollups, 600,000 documents, took 13 to 21 seconds and 1,200 commands on a local server.
 The version is recorded once every rollup is upgraded, so an upgrade cut off partway is finished by the next start, or
-by the hourly job once its holder's lease has run out.
+by the hourly job once its holder's lease has run out. An upgraded document's fields come out in the order the job
+writes them, so the job finds it unchanged. Every process makes the indexes before it looks for the lease: those that
+don't upgrade go on to store keys, which only the unique index on a key's hash keeps from being stored twice.
 
 Consequences:
 

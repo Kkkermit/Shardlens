@@ -181,14 +181,14 @@ in 15 servers, 100 users) stored:
 | Commands          | 0.5 MB   | 35 days, or what you choose | 19 MB                       |
 | REST calls        | 0.4 MB   | 35 days, or what you choose | 15 MB                       |
 | Unique users      | 0.3 MB   | until their salt is deleted | up to 11 MB                 |
-| Counts by minute  | 1.5 MB   | 14 days                     | 21 MB                       |
-| Counts by hour    | 0.9 MB   | 13 months                   | 26 MB a month, up to 350 MB |
+| Counts by minute  | 0.9 MB   | 14 days                     | 13 MB                       |
+| Counts by hour    | 0.55 MB  | 13 months                   | 16 MB a month, up to 215 MB |
 | Counts by day     | 0.1 MB   | for good                    | 3 MB a month                |
 
-That is about 140 MB after a month, and 30 MB more each month after as counts by hour reach back further: near the
-free tier's 512 MB after a year, then level. Counts by hour grow with the variety of what runs in an hour (each command
-in each server and language is a document), so a bot whose commands come from a few servers stores less, and one in
-many more servers more. A bot with no commands still stores its gauges.
+That is about 125 MB after a month, and 20 MB more each month after as counts by hour reach back further: about 360 MB
+after 13 months, then nearly level, as only counts by day are kept for good. Counts by hour grow with the variety of
+what runs in an hour (each command in each server and language is a document), so a bot whose commands come from a few
+servers stores less, and one in many more servers more. A bot with no commands still stores its gauges.
 
 To store less:
 
