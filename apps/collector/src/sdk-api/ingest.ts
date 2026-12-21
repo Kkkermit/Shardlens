@@ -18,7 +18,7 @@ const MAX_IN_FLIGHT = 16;
 export const INGEST_BODY_LIMIT = 1024 * 1024;
 
 /** A batch as it arrived. */
-export interface IngestRequest {
+interface IngestRequest {
   /** The body, gzipped or not. */
   body: Buffer;
   /** The request's `content-encoding`. */
