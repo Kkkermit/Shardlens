@@ -71,7 +71,7 @@ const truncate = (field: string, grain: Grain) => ({ $dateTrunc: { date: field, 
 const inWindow = (apps: string[], from: Date, to: Date) => ({ appId: { $in: apps }, ts: { $gte: from, $lt: to } });
 
 /** Element-wise sum of the histograms in an array (missing ones are not pushed), `null` when there are none. */
-export function sumHistograms(list: unknown): Document {
+function sumHistograms(list: unknown): Document {
   const at = (array: string, i: string) => ({ $ifNull: [{ $arrayElemAt: [array, i] }, 0] });
   return {
     $reduce: {

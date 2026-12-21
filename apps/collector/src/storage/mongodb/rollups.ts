@@ -1,10 +1,11 @@
 import { BUCKETS } from '@shardlens/core';
 import { type AnyBulkWriteOperation, Binary, type Collection, type Filter } from 'mongodb';
 import { MAX_DIRTY_SPAN_MS, mergeWindows, minuteRollupFloor, recentWindow } from '../rollup-windows.js';
-import { type DirtyBucketDoc, dimsKey, type RollupDoc, rollupId } from './collections.js';
+import { type DirtyBucketDoc, dimsKey, type RollupDoc, rollupId, sortedDims } from './collections.js';
 import type { Mongo } from './connect.js';
 import { realSum, type WeightRows } from './query/real-sums.js';
-import { type Grain, ROLLUP_SOURCES, type SourceRow, sumHistograms } from './rollup-sources.js';
+import { HIST_ARRAY, HIST_FROM_ZERO, HIST_SUMS } from './query/rollup-reads.js';
+import { type Grain, ROLLUP_SOURCES, type SourceRow } from './rollup-sources.js';
 
 /*
  * The rollup job on MongoDB, as PostgreSQL's (`postgres/rollups.ts`) gives it: the same windows, metrics, dimensions
@@ -49,10 +50,10 @@ interface Key {
   bucket: number;
 }
 const keyString = (k: Key) => `${k.appId}\0${k.metric}\0${k.bucket}\0${k.dimsKey}`;
-const keyOf = (d: Pick<RollupDoc, 'appId' | 'metric' | 'dimsKey' | 'bucket'>): Key => ({
+const keyOf = (d: Pick<RollupDoc, 'appId' | 'metric' | 'dims' | 'bucket'>): Key => ({
   appId: d.appId,
   metric: d.metric,
-  dimsKey: d.dimsKey,
+  dimsKey: dimsKey(d.dims),
   bucket: d.bucket.getTime(),
 });
 
@@ -89,7 +90,8 @@ const finite = (d: RollupDoc) => [d.count, d.sum, d.min ?? 0, d.max ?? 0].every(
 
 /**
  * Whether two values are stored alike: fields in the same order (as MongoDB compares embedded documents), a field
- * left out differing from one that is there, and numbers by value.
+ * left out differing from one that is there, and numbers by value. A layout 1 rollup (`RollupDoc`) never matches what
+ * this job writes, so a recompute that covers one writes it in this layout.
  */
 function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -109,39 +111,38 @@ function same(a: unknown, b: unknown): boolean {
 }
 
 /**
- * A histogram as stored: whole numbers (a sum may come back as a 64-bit integer), each at most `INT4_MAX`, without
- * its empty buckets at the end. Readers take a bucket past the end as 0, and most latencies leave the top half of the
- * 40 empty: that half is most of a rollup document's size.
+ * A histogram of every bucket from 0, as stored (`RollupDoc.h0` and `hist`): whole numbers (a sum may come back as a
+ * 64-bit integer), each at most `INT4_MAX`, from the first bucket with a count to the last. Latencies of a few hundred
+ * milliseconds leave about 15 buckets empty below them and 20 above, which are not stored.
  */
-function histogram(h: readonly unknown[]): number[] {
-  const out = h.map((x) => Math.min(Number(x), INT4_MAX));
-  let end = out.length;
-  while (end > 0 && out[end - 1] === 0) end--;
-  return out.slice(0, end);
+function storedHistogram(h: readonly unknown[]): Pick<RollupDoc, 'h0' | 'hist'> {
+  const counts = h.map((x) => Math.min(Number(x), INT4_MAX));
+  const first = counts.findIndex((x) => x !== 0);
+  if (first === -1) return {};
+  const hist = counts.slice(first, counts.findLastIndex((x) => x !== 0) + 1);
+  return first === 0 ? { hist } : { h0: first, hist };
 }
 
-function rollupDoc(
+/** A rollup document as the job writes it, from its figures and its histogram of every bucket from 0. */
+export function rollupDoc(
   appId: string,
   metric: string,
   bucket: Date,
   dims: RollupDoc['dims'],
-  figures: { count: number; sum: number; min: number | null; max: number | null; hist: number[] | null },
+  figures: { count: number; sum: number; min: number | null; max: number | null; hist: readonly unknown[] | null },
 ): RollupDoc {
-  const key = dimsKey(dims);
   const doc: RollupDoc = {
-    _id: rollupId(appId, metric, bucket, key),
+    _id: rollupId(appId, metric, bucket, dimsKey(dims)),
     appId,
     metric,
     bucket,
-    dims,
-    dimsKey: key,
+    dims: sortedDims(dims),
     count: Number(figures.count),
     sum: Number(figures.sum),
   };
   if (figures.min != null) doc.min = Number(figures.min);
   if (figures.max != null) doc.max = Number(figures.max);
-  const hist = figures.hist ? histogram(figures.hist) : [];
-  if (hist.length > 0) doc.hist = hist;
+  if (figures.hist) Object.assign(doc, storedHistogram(figures.hist));
   return doc;
 }
 
@@ -248,6 +249,12 @@ async function rollupFromRaw(
 }
 
 /**
+ * A rollup's dimensions with their fields in name order, as `dimsKey` orders them, so that a group's documents come
+ * together whatever order their dimensions were written in.
+ */
+export const SORTED_DIMS = { $arrayToObject: { $sortArray: { input: { $objectToArray: '$dims' }, sortBy: { k: 1 } } } };
+
+/**
  * Recomputes the `grain` documents of the groups `match` reads from the grain below (minutes into hours, hours into
  * days) and `wanted` keeps: replaced when that differs from what is stored (`stored` finds them), deleted when the
  * finer grain holds nothing. A group whose figures overflow is left as it is. Returns what it wrote or deleted, and
@@ -263,33 +270,32 @@ async function regroup(
   const source = grain === 'hour' ? m.c.rollup1m : m.c.rollup1h;
   const rows = await source
     .aggregate<{
-      _id: { a: string; m: string; k: string; t: Date };
-      dims: RollupDoc['dims'];
+      _id: { a: string; m: string; d: RollupDoc['dims']; t: Date };
       count: number;
       sum: number;
       min: number | null;
       max: number | null;
-      hist: number[] | null;
+      hist: number[];
     }>([
       { $match: match },
+      HIST_FROM_ZERO,
       {
         $group: {
-          _id: { a: '$appId', m: '$metric', k: '$dimsKey', t: { $dateTrunc: { date: '$bucket', unit: grain } } },
-          dims: { $first: '$dims' },
+          _id: { a: '$appId', m: '$metric', d: SORTED_DIMS, t: { $dateTrunc: { date: '$bucket', unit: grain } } },
           count: { $sum: '$count' },
           sum: { $sum: '$sum' },
           min: { $min: '$min' },
           max: { $max: '$max' },
-          hists: { $push: '$hist' },
+          ...HIST_SUMS,
         },
       },
-      { $project: { dims: 1, count: 1, sum: 1, min: 1, max: 1, hist: sumHistograms('$hists') } },
+      { $project: { count: 1, sum: 1, min: 1, max: 1, hist: [...HIST_ARRAY] } },
     ])
     .toArray();
   const recomputed = new Map<string, RollupDoc>();
   for (const r of rows) {
-    const k = { appId: r._id.a, metric: r._id.m, dimsKey: r._id.k, bucket: r._id.t.getTime() };
-    if (wanted(k)) recomputed.set(keyString(k), rollupDoc(r._id.a, r._id.m, r._id.t, r.dims, r));
+    const k = { appId: r._id.a, metric: r._id.m, dimsKey: dimsKey(r._id.d), bucket: r._id.t.getTime() };
+    if (wanted(k)) recomputed.set(keyString(k), rollupDoc(r._id.a, r._id.m, r._id.t, r._id.d, r));
   }
   const into = grainCollection(m, grain);
   const was = new Map<string, RollupDoc>();
@@ -344,14 +350,17 @@ async function cascade(
   const keys = [...touched.values()];
   const from = Math.min(...keys.map((k) => k.bucket));
   const to = Math.max(...keys.map((k) => k.bucket)) + step;
+  const dimsKeys = [...new Set(keys.map((k) => k.dimsKey))];
   const { written, overflowed } = await regroup(
     m,
     grain,
     {
       appId: { $in: [...new Set(keys.map((k) => k.appId))] },
       metric: { $in: [...new Set(keys.map((k) => k.metric))] },
-      dimsKey: { $in: [...new Set(keys.map((k) => k.dimsKey))] },
       bucket: { $gte: new Date(from), $lt: new Date(to) },
+      // The touched groups' documents, by what each layout keeps: layout 1 `dimsKey`, layout 2 its dimensions in name
+      // order (`RollupDoc.dims`), which parsing a `dimsKey` gives back.
+      $or: [{ dims: { $in: dimsKeys.map((k) => JSON.parse(k) as RollupDoc['dims']) } }, { dimsKey: { $in: dimsKeys } }],
     },
     (k) => touched.has(keyString(k)),
     { _id: { $in: keys.map((k) => rollupId(k.appId, k.metric, new Date(k.bucket), k.dimsKey)) } },

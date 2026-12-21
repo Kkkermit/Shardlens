@@ -1,7 +1,8 @@
 import { uuidv7 } from '@shardlens/core';
 import { Event } from '@shardlens/schema';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { APP_ID, type Harness, onPostgres, startHarness } from './harness.js';
+import { dimsKey } from '../src/storage/mongodb/collections.js';
+import { APP_ID, bucketsOf, type Harness, onPostgres, startHarness } from './harness.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -66,8 +67,8 @@ async function stored(grain: 'hour' | 'day'): Promise<Record<string, Figures>> {
   const docs = await h.mongo.c[grain === 'hour' ? 'rollup1h' : 'rollup1d'].find({ appId: APP_ID }).toArray();
   return Object.fromEntries(
     docs.map((d) => [
-      `${d.metric} ${d.bucket.toISOString()} ${d.dimsKey}`,
-      { count: d.count, sum: d.sum, min: d.min ?? null, max: d.max ?? null, hist: d.hist ?? null },
+      `${d.metric} ${d.bucket.toISOString()} ${dimsKey(d.dims)}`,
+      { count: d.count, sum: d.sum, min: d.min ?? null, max: d.max ?? null, hist: bucketsOf(d) ?? null },
     ]),
   );
 }

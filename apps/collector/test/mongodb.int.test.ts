@@ -7,13 +7,24 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { GUILD_EVENT } from '../src/ingest/codes.js';
 import { runSalts } from '../src/jobs/scheduler.js';
 import { ServerClock } from '../src/storage/mongodb/clock.js';
-import { LAYOUT_VERSION } from '../src/storage/mongodb/collections.js';
+import { LAYOUT_VERSION, type RollupDoc } from '../src/storage/mongodb/collections.js';
 import { databaseName, type Mongo, mongoOn, openMongo } from '../src/storage/mongodb/connect.js';
 import { nextId } from '../src/storage/mongodb/ids.js';
+import { rollupDoc } from '../src/storage/mongodb/rollups.js';
 import { MongoStore } from '../src/storage/mongodb/store.js';
 import { ensureSalt } from '../src/storage/salts.js';
 import type { IngestContext, Store } from '../src/storage/store.js';
-import { envelope, guildInfo, ingest, interaction, mongoStore, snowflakeOnShard, startHarness } from './harness.js';
+import {
+  bucketsOf,
+  envelope,
+  guildInfo,
+  ingest,
+  interaction,
+  layoutOne,
+  mongoStore,
+  snowflakeOnShard,
+  startHarness,
+} from './harness.js';
 
 const APP = '1234567890123456789';
 const MINUTE = 60_000;
@@ -596,9 +607,6 @@ describe('MongoStore', () => {
       for (const [ms, w] of entries) h[bucketOf(ms)]! += w;
       return h;
     };
-    /** As a rollup stores it: the empty buckets after the last one used are left off. */
-    const stored = (entries: [number, number][]) =>
-      hist(entries).slice(0, Math.max(...entries.map(([ms]) => bucketOf(ms))) + 1);
 
     it('counts, sums, keeps the extremes and the histogram of a minute, and carries them into its hour and day', async () => {
       const at = minuteOf(Date.now() - 30 * MINUTE);
@@ -616,8 +624,14 @@ describe('MongoStore', () => {
       const ok = { metric: 'interactions', 'dims.command': 'roll', 'dims.outcome': 0 };
       const [minute] = await rollup('1m', { ...ok, bucket: new Date(at) });
       expect(minute).toMatchObject({ count: 4.5, sum: 120 + 500 * 2.5, min: 120, max: 500 });
-      expect(minute?.hist).toEqual(
-        stored([
+      // Only the buckets from the first with a count to the last are stored.
+      expect(minute).toMatchObject({
+        h0: bucketOf(120),
+        hist: [1, ...new Array(bucketOf(500) - bucketOf(120) - 1).fill(0), 2],
+      });
+      expect(minute).not.toHaveProperty('dimsKey');
+      expect(bucketsOf(minute)).toEqual(
+        hist([
           [120, 1],
           [500, 2],
         ]),
@@ -639,8 +653,8 @@ describe('MongoStore', () => {
       for (const grain of ['1h', '1d'] as const) {
         const [doc] = await rollup(grain, ok);
         expect(doc, grain).toMatchObject({ count: 5.5, sum: 1420, min: 50, max: 500 });
-        expect(doc?.hist, grain).toEqual(
-          stored([
+        expect(bucketsOf(doc), grain).toEqual(
+          hist([
             [120, 1],
             [500, 2],
             [50, 1],
@@ -659,6 +673,33 @@ describe('MongoStore', () => {
       expect((await rollup('1d', ok))[0]).toMatchObject({ count: 4.5, min: 120 });
     });
 
+    it('adds minutes of either layout into their hour and day, whatever order their dimensions are in', async () => {
+      // Two minutes of one hour.
+      const at = Math.floor((Date.now() - 2 * 60 * MINUTE) / (60 * MINUTE)) * 60 * MINUTE + 10 * MINUTE;
+      await write([interaction(user(1), { command: 'mixed', sub: undefined, ackMs: 120, ts: at + 1000 })]);
+      await store.jobs.backfillRollups(new Date(at), new Date(at + MINUTE));
+      // That minute as an older collector left it: layout 1, its dimensions in the order the job builds them.
+      for (const doc of await rollup('1m', { 'dims.command': 'mixed' })) {
+        const old = layoutOne(doc);
+        old.dims = Object.fromEntries(Object.entries(old.dims).reverse());
+        await m.c.rollup1m.replaceOne({ _id: doc._id }, old);
+      }
+      await write([interaction(user(1), { command: 'mixed', sub: undefined, ackMs: 3000, ts: at + MINUTE + 1000 })]);
+      await store.jobs.backfillRollups(new Date(at + MINUTE), new Date(at + 2 * MINUTE));
+      for (const grain of ['1h', '1d'] as const) {
+        const docs = await rollup(grain, { metric: 'interactions', 'dims.command': 'mixed' });
+        expect(docs, grain).toHaveLength(1);
+        expect(docs[0], grain).toMatchObject({ count: 2, min: 120, max: 3000, h0: bucketOf(120) });
+        expect(docs[0], grain).not.toHaveProperty('dimsKey');
+        expect(bucketsOf(docs[0]), grain).toEqual(
+          hist([
+            [120, 1],
+            [3000, 1],
+          ]),
+        );
+      }
+    });
+
     it('puts every latency in the bucket @shardlens/core puts it in', async () => {
       const thresholds: number[] = [];
       for (let ms = 0; thresholds.length < BUCKETS - 1; ms++) {
@@ -671,7 +712,7 @@ describe('MongoStore', () => {
       await write(samples.map((ackMs, i) => interaction(user(1), { command: 'buckets', ackMs, ts: at + i })));
       await store.jobs.backfillRollups(new Date(at), new Date(at + MINUTE));
       const [doc] = await rollup('1m', { metric: 'interactions', 'dims.command': 'buckets' });
-      expect(doc?.hist).toEqual(stored(samples.map((ms) => [ms, 1])));
+      expect(bucketsOf(doc)).toEqual(hist(samples.map((ms) => [ms, 1])));
     });
 
     it('recomputes a late minute, rolling up events older than minute retention into hours and days only', async () => {
@@ -944,7 +985,8 @@ describe('MongoStore', () => {
       expect(stored?.hist).toEqual(latency.slice(0, 19));
       await store.jobs.runRollups();
       const [rest] = await rollup('1m', { metric: 'rest.calls', 'dims.route': '/channels/:id' });
-      expect(rest?.hist).toEqual(latency.slice(0, 19));
+      expect(rest).toMatchObject({ h0: 16, hist: [3, 0, 1] });
+      expect(bucketsOf(rest)).toEqual(latency);
       expect(rest?.count).toBe(4);
     });
 
@@ -980,7 +1022,7 @@ describe('MongoStore', () => {
       expect(await rollup('1m', { metric: 'rest.ratelimits' })).toEqual([]);
       expect(await rollup('1m', { metric: 'custom.beside_poison' })).toHaveLength(1);
       const [rest] = await rollup('1h', { metric: 'rest.calls', 'dims.route': '/saturated' });
-      expect(rest?.hist?.[16]).toBe(2 ** 31 - 1);
+      expect(rest).toMatchObject({ h0: 16, hist: [2 ** 31 - 1] });
       expect(rest?.count).toBe(2);
     });
 
@@ -1083,7 +1125,166 @@ describe('MongoStore', () => {
       expect(by('subscriptions')).toEqual([[{ action: 'create', status: 0 }, 1, 0]]);
       expect(by('custom.signup')).toEqual([[{}, 1, 0]]);
       expect(by('webhook.application_authorized')).toEqual([[{ integration_type: 1 }, 1, 0]]);
-      expect(docs.find((d) => d.metric === 'rest.calls')?.hist).toEqual(stored([[80, 3]]));
+      expect(bucketsOf(docs.find((d) => d.metric === 'rest.calls'))).toEqual(hist([[80, 3]]));
+    });
+  });
+
+  describe('layout upgrade', () => {
+    beforeEach(clear);
+    const HOUR = 60 * MINUTE;
+
+    /** Hourly rollups as this layout writes them: 2,500, more than one upgrade batch takes. */
+    const written = (n = 2_500) => {
+      const top = Math.floor(Date.now() / HOUR) * HOUR;
+      return Array.from({ length: n }, (_, i) =>
+        rollupDoc(APP, i % 5 ? 'interactions' : 'rest.calls', new Date(top - Math.floor(i / 7) * HOUR), dimsOf(i), {
+          count: 1 + i,
+          sum: 10 * i,
+          min: 1,
+          max: 900,
+          hist: Array.from({ length: BUCKETS }, (_, b) =>
+            // In the middle, from bucket 0, up to bucket 39, or empty.
+            i % 4 === 0
+              ? b === 17 || b === 19
+                ? i
+                : 0
+              : i % 4 === 1
+                ? b < 3
+                  ? 1
+                  : 0
+                : i % 4 === 2
+                  ? b === 39
+                    ? 2
+                    : 0
+                  : 0,
+          ),
+        }),
+      );
+    };
+    const dimsOf = (i: number) => ({ command: `c${i % 7}`, sub: null, outcome: i % 3 });
+    /**
+     * The same rollups as layout 1 stored them: dimensions in the order the job built them, and a histogram from bucket
+     * 0 of all 40 buckets (40 zeros for none) or, as the last collector to write layout 1 did, without the empty buckets
+     * at its end.
+     */
+    const storeLayoutOne = async (docs: readonly RollupDoc[]) => {
+      await m.c.rollup1h.insertMany(
+        docs.map((d, i) => {
+          const old = layoutOne(d);
+          old.dims = Object.fromEntries(Object.entries(old.dims).reverse());
+          if (i % 3 === 0) {
+            const { hist = [], ...rest } = old;
+            const end = hist.findLastIndex((x) => x !== 0) + 1;
+            return end > 0 ? { ...rest, hist: hist.slice(0, end) } : rest;
+          }
+          return old.hist ? old : { ...old, hist: new Array<number>(BUCKETS).fill(0) };
+        }),
+      );
+      await m.c.counters.updateOne({ _id: 'index_layout' }, { $set: { n: 1 } }, { upsert: true });
+    };
+    const stored = async () => {
+      const docs = await m.c.rollup1h.find().sort({ _id: 1 }).toArray();
+      // In name order, as the rollup job looks them up.
+      for (const d of docs) expect(Object.keys(d.dims)).toEqual(Object.keys(d.dims).sort());
+      return docs.map((d) => ({ ...d, _id: d._id.toString('hex') }));
+    };
+    const expected = (docs: readonly RollupDoc[]) =>
+      docs
+        .map((d) => ({ ...d, _id: d._id.toString('hex') }))
+        .sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
+    const layout = async () => (await m.c.counters.findOne({ _id: 'index_layout' }))?.n;
+    /** The 95th percentile of every hour. */
+    const p95 = () =>
+      store.query.series(
+        APP,
+        {
+          kind: 'series',
+          metric: 'interactions',
+          range: { from: new Date(Date.now() - 30 * DAY).toISOString(), to: new Date().toISOString() },
+          interval: 'hour',
+          stat: 'p95',
+          filters: [],
+          timezone: 'UTC',
+          limit: 10,
+        },
+        'interactions',
+        new Date(),
+      );
+
+    it('rewrites layout 1 rollups as this layout writes them, and records the layout once done', async () => {
+      const docs = written();
+      await storeLayoutOne(docs);
+      const before = await p95();
+      expect(new Set(before.map((p) => p.value)).size).toBeGreaterThan(2);
+      await store.prepare();
+      expect(await stored()).toEqual(expected(docs));
+      // Field by field in the order the rollup job writes them, so that it finds them unchanged and leaves them.
+      expect((await stored()).map((d) => Object.keys(d))).toEqual(expected(docs).map((d) => Object.keys(d)));
+      expect(await layout()).toBe(LAYOUT_VERSION);
+      expect(await p95()).toEqual(before);
+      expect(await m.c.leases.countDocuments()).toBe(0);
+    });
+
+    it('finishes an upgrade cut off partway, reading both layouts the same meanwhile', async () => {
+      const docs = written();
+      await storeLayoutOne(docs);
+      const before = await p95();
+      const updateMany = m.c.rollup1h.updateMany.bind(m.c.rollup1h);
+      let updates = 0;
+      m.c.rollup1h.updateMany = ((...args: Parameters<typeof updateMany>) => {
+        if (++updates > 1) throw new Error('connection lost');
+        return updateMany(...args);
+      }) as typeof updateMany;
+      try {
+        await expect(store.prepare()).rejects.toThrow('connection lost');
+      } finally {
+        m.c.rollup1h.updateMany = updateMany;
+      }
+      expect(await layout()).toBe(1);
+      const upgraded = await m.c.rollup1h.countDocuments({ dimsKey: { $exists: false } });
+      expect(upgraded).toBeGreaterThan(0);
+      expect(upgraded).toBeLessThan(docs.length);
+      expect(await p95()).toEqual(before);
+
+      // The next start carries on.
+      await store.prepare();
+      expect(await stored()).toEqual(expected(docs));
+      expect(await layout()).toBe(LAYOUT_VERSION);
+    });
+
+    it("leaves the upgrade to the process holding its lease, and finishes it once that process's lease runs out", async () => {
+      const docs = written(10);
+      await storeLayoutOne(docs);
+      // A process that died upgrading: its lease outlives it by up to a minute.
+      await m.c.leases.insertOne({ _id: 'rollup_layout', holder: 'gone', expiresAt: new Date(Date.now() + MINUTE) });
+      await store.prepare();
+      expect(await layout()).toBe(1);
+      expect(await m.c.rollup1h.countDocuments({ dimsKey: { $exists: true } })).toBe(docs.length);
+
+      await m.c.leases.updateOne({ _id: 'rollup_layout' }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+      // The hourly job, as the job leader runs it.
+      await store.jobs.ensurePartitions(new Date());
+      expect(await stored()).toEqual(expected(docs));
+      expect(await layout()).toBe(LAYOUT_VERSION);
+    });
+
+    it('upgrades once when every process of a bot starts at once', async () => {
+      const docs = written();
+      await storeLayoutOne(docs);
+      const client = await new MongoClient(backing.databaseUrl, { monitorCommands: true }).connect();
+      const updates: string[] = [];
+      try {
+        const db = client.db(databaseName(backing.databaseUrl));
+        client.on('commandStarted', (e) => {
+          if (e.commandName === 'update') updates.push(Object.keys(e.command.updates?.[0]?.q ?? {}).join());
+        });
+        await Promise.all(Array.from({ length: 4 }, () => new MongoStore(mongoOn(client, db)).prepare()));
+      } finally {
+        await client.close();
+      }
+      // Three batches of rollups, by whichever process took the lease.
+      expect(updates.filter((q) => q === '_id,dimsKey')).toHaveLength(3);
+      expect(await stored()).toEqual(expected(docs));
     });
   });
 
@@ -1214,7 +1415,6 @@ describe('MongoStore', () => {
         metric,
         bucket,
         dims: {},
-        dimsKey: '{}',
         count: 1,
         sum: 0,
       });
@@ -1439,6 +1639,40 @@ describe('MongoStore', () => {
       const late = Date.now() - 30 * MINUTE;
       await write([{ id: uuidv7(late), ts: late, type: 'custom', name: 'ticket_opened', props: {}, user: user(2) }]);
       expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 1, '1h': 1, '1d': 1 });
+    });
+
+    it('rewrites a layout 1 rollup once, and one the layout upgrade rewrote not at all', async () => {
+      await write(flush(50));
+      await store.jobs.runRollups(new Date());
+      const grains = { '1m': m.c.rollup1m, '1h': m.c.rollup1h, '1d': m.c.rollup1d };
+      const count = async () => {
+        const n: Record<string, number> = {};
+        for (const [grain, rollups] of Object.entries(grains)) n[grain] = await rollups.countDocuments({ appId: APP });
+        return n;
+      };
+      /** Every rollup as an older collector left it, its dimensions in the order the job builds them. */
+      const asLayoutOne = async () => {
+        for (const rollups of Object.values(grains)) {
+          for (const doc of await rollups.find({ appId: APP }).toArray()) {
+            const old = layoutOne(doc);
+            old.dims = Object.fromEntries(Object.entries(old.dims).reverse());
+            await rollups.replaceOne({ _id: doc._id }, old);
+          }
+        }
+      };
+      const all = await count();
+      expect(all['1m']).toBeGreaterThan(1);
+
+      await asLayoutOne();
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual(all);
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 0, '1h': 0, '1d': 0 });
+
+      await asLayoutOne();
+      await m.c.counters.updateOne({ _id: 'index_layout' }, { $set: { n: 1 } }, { upsert: true });
+      await store.prepare();
+      expect(await m.c.rollup1m.countDocuments({ dimsKey: { $exists: true } })).toBe(0);
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 0, '1h': 0, '1d': 0 });
+      expect(await count()).toEqual(all);
     });
 
     it('writes no day document in a run without days, and only the changed one in the next run with days', async () => {

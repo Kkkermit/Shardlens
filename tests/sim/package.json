@@ -6,6 +6,6 @@
   "license": "MIT",
   "type": "module",
   "devDependencies": {
-    "ws": "^8.22.2"
+    "ws": "^8.23.0"
   }
 }

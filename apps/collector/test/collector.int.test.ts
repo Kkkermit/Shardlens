@@ -13,7 +13,7 @@ import { runSalts } from '../src/jobs/scheduler.js';
 import { allowedUser } from '../src/routes/auth.js';
 import { KeyStore, seedKey } from '../src/security/auth.js';
 import { buildServer } from '../src/server.js';
-import { dimsKey, rollupId } from '../src/storage/mongodb/collections.js';
+import { rollupDoc } from '../src/storage/mongodb/rollups.js';
 import { periodIdent } from '../src/storage/periods.js';
 import { PostgresStore } from '../src/storage/postgres/store.js';
 import { activeSalts } from '../src/storage/salts.js';
@@ -526,18 +526,15 @@ describe('rollups, uniques and queries', () => {
         [APP_ID, `${day}T00:00:00Z`, JSON.stringify(dims)],
       );
     } else {
-      const bucket = new Date(`${day}T00:00:00Z`);
-      const key = dimsKey(dims);
-      await h.mongo.c.rollup1d.insertOne({
-        _id: rollupId(APP_ID, 'interactions', bucket, key),
-        appId: APP_ID,
-        metric: 'interactions',
-        bucket,
-        dims,
-        dimsKey: key,
-        count: 7,
-        sum: 0,
-      });
+      await h.mongo.c.rollup1d.insertOne(
+        rollupDoc(APP_ID, 'interactions', new Date(`${day}T00:00:00Z`), dims, {
+          count: 7,
+          sum: 0,
+          min: null,
+          max: null,
+          hist: null,
+        }),
+      );
     }
     const from = new Date(Date.parse(`${day}T00:00:00Z`) - 2 * 86_400_000).toISOString();
     const to = new Date(Date.parse(`${day}T00:00:00Z`) + 2 * 86_400_000).toISOString();

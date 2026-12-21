@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import { UserHasher, uuidv7 } from '@shardlens/core';
+import { BUCKETS, UserHasher, uuidv7 } from '@shardlens/core';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import type { FastifyInstance } from 'fastify';
 import { GenericContainer, Wait } from 'testcontainers';
@@ -11,6 +11,7 @@ import { KeyStore, seedKey } from '../src/security/auth.js';
 import type { SignInLinks } from '../src/security/sign-in-links.js';
 import { buildServer } from '../src/server.js';
 import type { ClickHouseStore } from '../src/storage/clickhouse.js';
+import { dimsKey, type RollupDoc } from '../src/storage/mongodb/collections.js';
 import { type Mongo, openMongo } from '../src/storage/mongodb/connect.js';
 import { MongoStore } from '../src/storage/mongodb/store.js';
 import { PostgresStore } from '../src/storage/postgres/store.js';
@@ -284,4 +285,21 @@ export async function testSession(
     expiresAt: new Date(Date.now() + 3_600_000),
   });
   return token;
+}
+
+/** A MongoDB rollup's histogram as every bucket from 0, however it is stored; `undefined` when it has none. */
+export function bucketsOf(doc: Pick<RollupDoc, 'h0' | 'hist'> | undefined): number[] | undefined {
+  if (!doc?.hist) return undefined;
+  const { h0 = 0, hist } = doc;
+  return Array.from({ length: BUCKETS }, (_, b) => hist[b - h0] ?? 0);
+}
+
+/**
+ * A MongoDB rollup as layout 1 stored it, before `LAYOUT_VERSION` 2: with `dimsKey`, and a histogram of all 40 buckets
+ * that starts at bucket 0.
+ */
+export function layoutOne(doc: RollupDoc): Omit<RollupDoc, 'h0'> & { dimsKey: string } {
+  const { h0: _h0, hist: _hist, ...rest } = doc;
+  const buckets = bucketsOf(doc);
+  return { ...rest, dimsKey: dimsKey(doc.dims), ...(buckets && { hist: buckets }) };
 }

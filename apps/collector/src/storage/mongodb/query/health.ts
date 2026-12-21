@@ -15,7 +15,7 @@ import {
   summed,
   weightsBy,
 } from './real-sums.js';
-import { HIST_ARRAY, HIST_SUMS, histQuantile } from './rollup-reads.js';
+import { HIST_ARRAY, HIST_FROM_ZERO, HIST_SUMS, histQuantile } from './rollup-reads.js';
 import { sdkInstances } from './sdk-instances.js';
 import { clockText, truncWall, wallClock } from './zoned-buckets.js';
 
@@ -358,6 +358,7 @@ async function reliability(
           $facet: {
             routes: [
               { $match: { metric: 'rest.calls' } },
+              HIST_FROM_ZERO,
               {
                 $group: {
                   _id: { method: '$dims.method', route: '$dims.route' },

@@ -28,12 +28,28 @@ export function dimFilters(filters: readonly Filter[]): Document {
   };
 }
 
-const HIST_FIELDS = Array.from({ length: BUCKETS }, (_, i) => `h${i}`);
+const HIST_FIELDS = Array.from({ length: BUCKETS }, (_, i) => `b${i}`);
 
 /**
- * `$group` accumulators for `shardlens_hist_sum(hist)` of rollups, one sum per latency bucket (`h0` to `h39`): unlike
- * collecting the histograms, they hold nothing per document. A group without histograms sums to zeros, which the
- * quantile reads as PostgreSQL reads a `NULL` histogram.
+ * The stage before {@link HIST_SUMS}: each rollup's histogram from bucket 0, where `RollupDoc.hist` is stored from
+ * bucket `h0` (0 when it has none, as in layout 1). Once per document, it costs less than working out the offset in
+ * each of the 40 sums.
+ */
+export const HIST_FROM_ZERO: Document = {
+  $set: {
+    hist: {
+      $concatArrays: [
+        { $slice: [{ $literal: new Array<number>(BUCKETS).fill(0) }, { $ifNull: ['$h0', 0] }] },
+        { $ifNull: ['$hist', []] },
+      ],
+    },
+  },
+};
+
+/**
+ * `$group` accumulators for `shardlens_hist_sum(hist)` of rollups, after {@link HIST_FROM_ZERO}: one sum per latency
+ * bucket (`b0` to `b39`). Unlike collecting the histograms, they hold nothing per document. A group without histograms
+ * sums to zeros, which the quantile reads as PostgreSQL reads a `NULL` histogram.
  */
 export const HIST_SUMS: Document = Object.fromEntries(
   HIST_FIELDS.map((f, i) => [f, { $sum: { $arrayElemAt: ['$hist', i] } }]),

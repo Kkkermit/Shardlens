@@ -258,21 +258,29 @@ export interface UniqueCountDoc {
   final: boolean;
 }
 
-/** `rollup_1m`, `rollup_1h` and `rollup_1d`: the same shape, a bucket of a minute, an hour or a UTC day. */
+/**
+ * `rollup_1m`, `rollup_1h` and `rollup_1d`: the same shape, a bucket of a minute, an hour or a UTC day. Most of a bot's
+ * data, so kept small (ADR 0022). Layout 1 also held `dimsKey`, its dimensions in any order, and every histogram from
+ * bucket 0 with no `h0`: reads take both, and `rollup-upgrade.ts` turns the one into the other.
+ */
 export interface RollupDoc {
   /** {@link rollupId}: one document per app, metric, bucket and dimensions, so a recompute replaces it. */
   _id: Binary;
   appId: string;
   metric: string;
   bucket: Date;
+  /** In name order ({@link sortedDims}): the rollup job finds a group's documents by them. */
   dims: Record<string, string | number | boolean | null>;
-  /** {@link dimsKey} of `dims`, to group by dimensions without comparing documents field by field. */
-  dimsKey: string;
   count: number;
   sum: number;
   min?: number;
   max?: number;
-  /** By `@shardlens/core`'s `bucketOf`, at most 40 buckets: empty ones after the last used are left off. */
+  /** The latency bucket `hist` starts at, as `@shardlens/core`'s `bucketOf` numbers them (0 to 39). Absent when 0. */
+  h0?: number;
+  /**
+   * The latency histogram from bucket `h0` to the last bucket with a count: `hist[i]` is bucket `h0 + i`. Absent when
+   * every bucket is empty, which reads as PostgreSQL reads a `NULL` histogram.
+   */
   hist?: number[];
 }
 
@@ -412,8 +420,8 @@ interface AdminAuditDoc {
 }
 
 /**
- * Sequences for the decimal IDs of keys, rules and reports ({@link nextId}), and the {@link LAYOUT_VERSION} the indexes
- * were last made for (`_id: 'index_layout'`).
+ * Sequences for the decimal IDs of keys, rules and reports ({@link nextId}), and the {@link LAYOUT_VERSION} the
+ * database was last prepared for (`_id: 'index_layout'`, named when it covered the indexes only).
  */
 interface CounterDoc {
   _id: string;
@@ -509,10 +517,11 @@ export interface Collections {
 }
 
 /**
- * Raise with every change to the indexes below: a start finding the database made for this version or a later one
- * creates no indexes, which with every process of a sharded bot starting at once would cost each about 40 operations.
+ * Raise with every change to the indexes below or to what documents hold: a start finding the database made for this
+ * version or a later one creates no indexes and upgrades nothing (`layout.ts`), which with every process of a sharded
+ * bot starting at once would cost each about 40 operations. 2: rollups without `dimsKey`, histograms trimmed.
  */
-export const LAYOUT_VERSION = 1;
+export const LAYOUT_VERSION = 2;
 
 /** Collection names in the database, and the indexes each keeps besides `_id`. */
 const LAYOUT: { [K in keyof Collections]: { name: string; indexes: IndexDescription[] } } = {
@@ -627,15 +636,17 @@ export async function ensureIndexes(db: Db): Promise<void> {
   );
 }
 
-/** Dimensions as one string, keys sorted, so equal dimensions give equal keys whatever order they were built in. */
+/**
+ * Dimensions as one string, keys sorted, so equal dimensions give equal keys whatever order they were built in. Not
+ * stored: {@link rollupId} hashes it, and the rollup job groups by it.
+ */
 export function dimsKey(dims: RollupDoc['dims']): string {
-  return JSON.stringify(
-    Object.fromEntries(
-      Object.keys(dims)
-        .sort()
-        .map((k) => [k, dims[k]]),
-    ),
-  );
+  return JSON.stringify(sortedDims(dims));
+}
+
+/** Dimensions with their fields in name order, as rollups store them and as `JSON.parse` of a {@link dimsKey} gives. */
+export function sortedDims(dims: RollupDoc['dims']): RollupDoc['dims'] {
+  return Object.fromEntries(Object.entries(dims).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
 /** `_id` of a rollup document: SHA-256 of its app, metric, bucket and {@link dimsKey}. */

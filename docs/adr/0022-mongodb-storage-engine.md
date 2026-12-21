@@ -1,6 +1,6 @@
 # 0022. Store everything in the bot's own MongoDB, as a second storage engine
 
-- Status: Accepted
+- Status: Accepted (amended 2026-12-21)
 - Date: 2026-11-24
 
 ## Context
@@ -102,3 +102,53 @@ answer that differs between engines fails CI.
 - A bot past the free tier's 100 operations per second needs a paid MongoDB tier or the PostgreSQL collector; the docs
   say where that line is.
 - Moving data between the two stores isn't automated.
+
+## Amendment (2026-12-21): smaller rollups, upgraded in place
+
+Atlas's free tier counts uncompressed data and indexes against its 512 MB, and hourly rollups, kept 13 months, took
+most of it. A simulated day of a personal bot (1,000 commands over 8 commands and 15 servers, 100 users, written
+through `ingest.write`, then `backfillRollups`) left 1,535 hourly documents of 680 bytes, plus 75 bytes of index each:
+about 460 MB after 13 months. Two fields were most of a document: the latency histogram, all 40 buckets (321 bytes,
+nearly all zeros on either side of a few hundred milliseconds), and `dimsKey` (99 bytes), the dimensions again as JSON.
+Leaving off the empty buckets at the end of a histogram, which came first, brought the same day to 1,529 documents of
+about 500 bytes: about 350 MB after 13 months.
+
+Rollups are now written in layout 2:
+
+- A histogram is stored from its first bucket with a count to its last (`hist`), with the bucket it starts at (`h0`,
+  left out when 0). An empty one is left out, which reads as PostgreSQL reads a `NULL` histogram. Every read puts the
+  histogram back from bucket 0 first (`HIST_FROM_ZERO`, once per document), so layout 1's arrays, which start there with
+  no `h0`, read the same, and percentiles over a year of hourly rollups take as long as before.
+- `dimsKey` is gone. `_id` still hashes it, worked out from `dims`, so a document keeps its `_id` from one layout to the
+  other and an upgrade rewrites it in place. `dims` is stored in name order, as parsing a `dimsKey` gives it, so the
+  rollup job finds a group's minutes (or hours) by `dims` in layout 2 and by `dimsKey` in layout 1, and adds them up
+  grouped by `dims` sorted on the server, which brings both layouts together. That cost the every-minute run about a
+  third more time at 30,000 commands a day (80 to 110 ms on a local server) while it carried every group of its window
+  up to hours; it now carries up only the groups whose minutes changed.
+- The job writes a document only when it differs from what is stored, field by field and in order, so a layout 1
+  document that a recompute covers counts as changed and is written in layout 2, once.
+- Dimensions that are `null` stay. Leaving them out saved 0.2% on the same day, and would have changed `_id`s, which
+  can't be rewritten in one step.
+
+The same day now takes 287 bytes per hourly document and the same indexes: 52% less for hours than at first, and 37%
+less than with only the end of each histogram left off, for hours as for the three rollup collections together. Hourly
+rollups come to about 215 MB after 13 months.
+
+`LAYOUT_VERSION` now covers what documents hold as well as indexes. A start that finds the database at an older layout
+upgrades its rollups with update pipelines: the server works each document out from what it holds at that moment, so a
+recompute landing alongside is never undone. It goes 1,000 documents an update, in `_id` order, holding a lease
+(`rollup_layout`) so that the processes of a bot starting together don't all do it; the others start as usual. Thirteen
+months of that bot's hourly rollups, 600,000 documents, took 13 to 21 seconds and 1,200 commands on a local server.
+The version is recorded once every rollup is upgraded, so an upgrade cut off partway is finished by the next start, or
+by the hourly job once its holder's lease has run out. An upgraded document's fields come out in the order the job
+writes them, so the job finds it unchanged. Every process makes the indexes before it looks for the lease: those that
+don't upgrade go on to store keys, which only the unique index on a key's hash keeps from being stored twice.
+
+Consequences:
+
+- A new reader of a histogram puts `HIST_FROM_ZERO` before `HIST_SUMS`, and never reads `hist` by index.
+- An older collector does not read layout 2: its percentiles from upgraded rollups are wrong, and as the job leader it
+  would recompute the current hour and day without the minutes already upgraded. Every process of a bot, and a
+  collector image on the same database, are updated together.
+- A later layout change can take the same path: reads that take both layouts, an upgrade worked out by the server, the
+  version recorded last.
