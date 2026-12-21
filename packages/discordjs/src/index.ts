@@ -41,13 +41,22 @@ import {
   shardSnapshot,
 } from './guilds.js';
 import { InteractionTracker } from './interactions.js';
+import { LruMap } from './lru-map.js';
 import { describeMessageCommand, type MessageCommandInfo, type MessageCommandRun } from './message-commands.js';
-import { MongoDBCollector } from './mongodb.js';
-import type { MetricGroup, MongoDBOptions, ShardlensOptions } from './options.js';
+import { type CheckedMongoDBOptions, MongoDBCollector } from './mongodb.js';
+import type { MetricGroup, ShardlensOptions } from './options.js';
 import { installRestHooks, type RestHooks } from './rest.js';
-import { appInfo, commandRegistry, defaultInstance, detectSource, gaugeWindow, ownsShardZero } from './runtime.js';
+import {
+  appInfo,
+  commandRegistry,
+  defaultInstance,
+  detectSource,
+  gaugeWindow,
+  ownsShardZero,
+  pingWindow,
+} from './runtime.js';
 import { FileSpool } from './spool.js';
-import { clampedInt, LruMap, SDK_NAME, SDK_VERSION, SNOWFLAKE } from './util.js';
+import { clampedInt, SNOWFLAKE } from './values.js';
 
 // Re-exported so typed custom events can be declared on this package, which the bot depends on: with pnpm and other
 // strict layouts `@shardlens/core` can't be resolved from the bot's own code.
@@ -55,9 +64,21 @@ export type { CustomEvents, ShardlensExporter } from '@shardlens/core';
 export type { MessageCommandInfo, MessageCommandRun } from './message-commands.js';
 export type { MetricGroup, MongoDBOptions, ShardlensOptions } from './options.js';
 export { createPrivacyCommand, type PrivacyCommand, type PrivacyCommandOptions } from './privacy-command.js';
-export { normaliseRoute } from './util.js';
+export { normaliseRoute } from './route.js';
+
+declare const __SDK_VERSION__: string | undefined;
+const SDK_NAME = '@shardlens/discordjs';
+const SDK_VERSION: string = typeof __SDK_VERSION__ === 'string' ? __SDK_VERSION__ : '0.0.0-dev';
 
 const GAUGE_INTERVAL_MS = 30_000;
+const MIN_GAUGE_INTERVAL_MS = 10_000;
+const MAX_GAUGE_INTERVAL_MS = 60 * 60_000;
+const MINUTE_MS = 60_000;
+/** With `mongodb`, every write lands in the owner's own database: fewer, larger batches, and gauges once a minute. */
+const MONGODB_FLUSH_INTERVAL_MS = 10_000;
+const MONGODB_GAUGE_INTERVAL_MS = 60_000;
+/** A minute's REST window goes this long after the minute: a timer can fire a millisecond early. */
+const REST_WINDOW_DELAY_MS = 250;
 const APP_INFO_INTERVAL_MS = 30 * 60_000;
 const REGISTRY_INTERVAL_MS = 60 * 60_000;
 const PROFILES_PER_TICK = 250;
@@ -186,7 +207,7 @@ function withoutUnconfigured(logger: Logger): Logger {
 function mongoDBSettings(
   options: ShardlensOptions,
   warn: (key: string, message: string) => void,
-): MongoDBOptions | undefined {
+): CheckedMongoDBOptions | undefined {
   if (!('mongodb' in options)) return undefined;
   const value = options.mongodb;
   const settings = typeof value === 'string' ? { uri: value } : value;
@@ -200,7 +221,18 @@ function mongoDBSettings(
   if (options.endpoint !== undefined || options.apiKey !== undefined) {
     warn('mongodb', 'Shardlens: mongodb is set, so endpoint and apiKey are ignored. Use one or the other.');
   }
-  return { ...settings, uri: settings.uri.trim() };
+  const checked = { ...settings, uri: settings.uri.trim() };
+  // The collector refuses to start with a value it can't use, and nothing would be recorded: often a string or NaN
+  // read from an environment variable.
+  const days: unknown = checked.rawRetentionDays;
+  if (days !== undefined && !(Number.isInteger(days) && (days as number) >= 7 && (days as number) <= 90)) {
+    warn(
+      'mongodb.rawRetentionDays',
+      "Shardlens: mongodb.rawRetentionDays must be a whole number of days from 7 to 90; it is ignored, and the dashboard's setting is used.",
+    );
+    delete checked.rawRetentionDays;
+  }
+  return checked;
 }
 
 function attach(client: Client, options: ShardlensOptions): Shardlens {
@@ -234,13 +266,15 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     warn('spool', "Shardlens: spool must be { dir: './shardlens-spool' }; events are kept in memory only.");
   }
 
-  const inBot = mongoDBSettings(options, warn);
-  const collector = inBot ? new MongoDBCollector(client, inBot, options.mode, options.logger ?? console) : undefined;
+  const mongodb = mongoDBSettings(options, warn);
+  const collector = mongodb
+    ? new MongoDBCollector(client, mongodb, options.mode, options.logger ?? console)
+    : undefined;
 
   // Core counts what it could not spool (`spool_full`) but can't see what the spool later evicts at its size cap.
   let spoolEvicted = 0;
   const transport = new ShardlensClient<EventInput>({
-    // In-bot, requests are answered in this process: the URL and key only pass core's checks, and the collector
+    // With MongoDB, requests are answered in this process: the URL and key only pass core's checks, and the collector
     // signs requests in with its own ingest key.
     endpoint: collector ? 'http://localhost' : options.endpoint,
     apiKey: collector ? 'slk_ingest_in_process' : options.apiKey,
@@ -257,7 +291,11 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     source: () => detectSource(client, instance),
     ...(options.environment !== undefined ? { environment: options.environment } : {}),
     ...(options.release !== undefined ? { release: options.release } : {}),
-    ...(options.flushIntervalMs !== undefined ? { flushIntervalMs: options.flushIntervalMs } : {}),
+    ...(options.flushIntervalMs !== undefined
+      ? { flushIntervalMs: options.flushIntervalMs }
+      : collector
+        ? { flushIntervalMs: MONGODB_FLUSH_INTERVAL_MS }
+        : {}),
     ...(options.maxBatchSize !== undefined ? { maxBatchSize: options.maxBatchSize } : {}),
     ...(options.maxQueueSize !== undefined ? { maxQueueSize: options.maxQueueSize } : {}),
     ...(options.sampleRate !== undefined ? { sampleRate: options.sampleRate } : {}),
@@ -318,25 +356,43 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     listen(Events.InteractionCreate, 'interactionCreate', (interaction: Interaction) => tracker.observe(interaction));
   }
 
+  // Exporters get REST calls every flush interval, as counters scraped every few seconds need; the collector once a
+  // minute, the finest it reads them at, since each window is a stored row per route. A lone exporter, not in an
+  // array, still reaches core.
+  const exportingRest =
+    !disabled.has('rest') &&
+    options.exporters !== undefined &&
+    options.exporters !== null &&
+    (!Array.isArray(options.exporters) || options.exporters.length > 0);
   let restHooks: RestHooks | undefined;
   if (!disabled.has('rest') || tracker) {
     try {
       restHooks = installRestHooks(client, {
         tracker,
         enqueue: (event, priority) => {
-          if (!disabled.has('rest') || event.type === 'interaction') enqueue(event, priority);
+          if (!disabled.has('rest')) enqueue(event, priority);
         },
         count,
         safe,
+        windows: !disabled.has('rest'),
+        exporting: exportingRest,
       });
     } catch (error) {
       count('installRest', error);
     }
   }
-  /** The REST calls since the last window, unless the hooks are only there for interactions. */
-  const sendRestWindow = () => {
-    const window = restHooks?.drain();
-    if (window && !disabled.has('rest')) enqueue(window, 1);
+  /** The windows of minutes that have ended, and with `all` the current one's so far. */
+  const sendRestWindows = (all: boolean) => {
+    for (const window of restHooks?.drain(all) ?? []) transport.enqueue(window, 1, { to: 'collector' });
+  };
+  const exportRecentRest = () => {
+    const window = restHooks?.drainRecent();
+    if (window) transport.enqueue(window, 1, { to: 'exporters' });
+  };
+  /** What `flush()` and `shutdown()` send first: every REST call counted so far. */
+  const flushRestWindows = () => {
+    sendRestWindows(true);
+    exportRecentRest();
   };
 
   const pacer = new ProfilePacer();
@@ -483,20 +539,58 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
   }
 
   // The core client's flush interval and queue size, with the same fallbacks for values that aren't numbers.
-  const flushIntervalMs = Number.isFinite(options.flushIntervalMs) ? (options.flushIntervalMs as number) : 5_000;
+  const flushIntervalMs = Number.isFinite(options.flushIntervalMs)
+    ? (options.flushIntervalMs as number)
+    : collector
+      ? MONGODB_FLUSH_INTERVAL_MS
+      : 5_000;
   const maxQueueSize = Number.isFinite(options.maxQueueSize) ? (options.maxQueueSize as number) : 10_000;
-  every(Math.min(2 ** 31 - 1, Math.max(250, flushIntervalMs)), 'restWindow', () => {
-    sendRestWindow();
+  const flushTick = Math.min(2 ** 31 - 1, Math.max(250, flushIntervalMs));
+  every(flushTick, 'guildProfiles', () => {
     const room = maxQueueSize / 2 - transport.stats().queueDepth;
     pacer.tick(Math.min(PROFILES_PER_TICK, room), (id) => {
       const guild = client.guilds.cache.get(id);
       if (guild) enqueue(guildUpdate(guild), 1);
     });
   });
+  if (exportingRest) every(flushTick, 'restExport', exportRecentRest);
+  let restTimer: ReturnType<typeof setTimeout> | undefined;
+  if (restHooks && !disabled.has('rest')) {
+    // A timeout set afresh each minute rather than an interval, which drifts a little later every time it runs.
+    const nextMinute = () => {
+      restTimer = setTimeout(sendEndedMinutes, MINUTE_MS - (Date.now() % MINUTE_MS) + REST_WINDOW_DELAY_MS);
+      restTimer.unref?.();
+    };
+    const sendEndedMinutes = safe('restWindow', () => {
+      try {
+        sendRestWindows(false);
+      } finally {
+        nextMinute();
+      }
+    });
+    nextMinute();
+  }
 
   const loop = disabled.has('process') ? undefined : monitorEventLoopDelay({ resolution: 20 });
   loop?.enable();
-  if (!disabled.has('process')) every(GAUGE_INTERVAL_MS, 'gauges', () => enqueue(gaugeWindow(client, loop), 0));
+  // Like the other numeric options, the default for anything that isn't a number, as an unset environment variable is.
+  const gaugeIntervalMs = Number.isFinite(options.gaugeIntervalMs)
+    ? Math.min(MAX_GAUGE_INTERVAL_MS, Math.max(MIN_GAUGE_INTERVAL_MS, Math.round(options.gaugeIntervalMs as number)))
+    : collector
+      ? MONGODB_GAUGE_INTERVAL_MS
+      : GAUGE_INTERVAL_MS;
+  // The dashboard and the "Shards not reporting" alert count a shard as down once its last ping is 2 minutes old, so
+  // with the other gauges further apart than a minute, pings go on their own as often as by default.
+  const pingsApart = gaugeIntervalMs > MINUTE_MS;
+  if (!disabled.has('process')) {
+    every(gaugeIntervalMs, 'gauges', () => enqueue(gaugeWindow(client, loop, !pingsApart), 0));
+    if (pingsApart) {
+      every(GAUGE_INTERVAL_MS, 'pings', () => {
+        const window = pingWindow(client);
+        if (window) enqueue(window, 0);
+      });
+    }
+  }
   if (options.refreshGuildCounts && !disabled.has('guilds')) {
     const refresher = new CountRefresher();
     let refreshing = false;
@@ -550,7 +644,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       count(name, error);
     }
   };
-  /** `thrown` is set when the handler threw, even if what it threw was `undefined`. */
+  /** `threw` is set when the handler threw, even if what it threw was `undefined`. */
   const handlerEnd = (name: string, interaction: unknown, ms: unknown, threw?: { error: unknown }) => {
     try {
       if (!isInteraction(interaction)) return;
@@ -568,19 +662,23 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
 
   let stopping: Promise<void> | undefined;
   async function stop(opts: { timeoutMs?: number }): Promise<void> {
+    const timeoutMs = Number.isFinite(opts.timeoutMs) && Number(opts.timeoutMs) >= 0 ? Number(opts.timeoutMs) : 2_000;
+    const deadline = Date.now() + timeoutMs;
     try {
       for (const t of timers) clearInterval(t);
+      clearTimeout(restTimer);
       for (const [event, handler] of listeners) client.off(event, handler as (...args: unknown[]) => void);
       unlistenShards?.();
       loop?.disable();
       tracker?.flushPending();
-      sendRestWindow();
+      flushRestWindows();
       restHooks?.uninstall();
     } catch (error) {
       count('shutdown', error);
     }
     await transport.shutdown(opts);
-    await collector?.close().catch((error: unknown) => count('shutdown', error));
+    // The in-bot collector gets the time left: closing on a MongoDB that doesn't answer can take a minute.
+    await collector?.close(Math.max(0, deadline - Date.now())).catch((error: unknown) => count('shutdown', error));
   }
 
   return {
@@ -691,7 +789,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
 
     flush() {
       try {
-        sendRestWindow();
+        flushRestWindows();
       } catch (error) {
         count('flush', error);
       }

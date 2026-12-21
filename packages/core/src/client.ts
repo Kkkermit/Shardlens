@@ -78,7 +78,16 @@ export interface FlushOptions {
   timeoutMs?: number;
 }
 
-/** A snapshot of the SDK's own health, also sent as the `sdk_health` event. */
+/** Where {@link ShardlensClient.enqueue} sends an event. */
+export interface EnqueueOptions {
+  /**
+   * `'collector'` or `'exporters'` only, for an adapter that gives exporters an event often and the collector a coarser
+   * aggregate of the same data, such as REST calls by the minute. Default both.
+   */
+  to?: 'collector' | 'exporters' | undefined;
+}
+
+/** A snapshot of the SDK's own health, also sent as the `sdk_health` event, about once a minute. */
 export interface ClientStats {
   queueDepth: number;
   pendingSalt: number;
@@ -139,6 +148,11 @@ const MAX_REPLY_BYTES = 64 * 1024;
 /** Erasures remembered, so events recorded before one and still on their way are dropped. */
 const MAX_ERASED = 10_000;
 const MAX_BATCHES_PER_FLUSH = 20;
+/**
+ * How often a batch carries an `sdk_health` snapshot. The collector keeps only each process's latest, so every one is a
+ * database write, and the dashboard needs it no more often than this.
+ */
+const HEALTH_INTERVAL_MS = 60_000;
 const SALT_RE = /^[A-Za-z0-9_-]{43}$/;
 const SNOWFLAKE_RE = /^\d{17,20}$/;
 /** Longer timer delays overflow, and Node then fires them after 1 ms. */
@@ -279,12 +293,12 @@ export function nextPeriodStart(period: SaltPeriod, at: Date): number {
 }
 
 /** Parses `Retry-After` (seconds or HTTP date) into milliseconds from now. Callers never wait less than the backoff. */
-function retryAfterMs(header: string | null, now: number): number | undefined {
+function retryAfterMs(header: string | null): number | undefined {
   if (!header) return undefined;
   const seconds = Number(header);
   if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 10 * 60_000);
   const date = Date.parse(header);
-  return Number.isNaN(date) ? undefined : Math.max(0, Math.min(date - now, 10 * 60_000));
+  return Number.isNaN(date) ? undefined : Math.max(0, Math.min(date - Date.now(), 10 * 60_000));
 }
 
 /** Removes the audit-only `actor` so nothing identifying is sent when the effective mode is privacy. */
@@ -301,8 +315,8 @@ function userOf(event: WireEvent): string | undefined {
 }
 
 /**
- * How many of a batch's first `n` events the collector's `rejected` list names, each once. The health event at the
- * end of the batch is not one of them.
+ * How many of a batch's first `n` events the collector's `rejected` list names, each once. An `sdk_health` event at
+ * the end of the batch is not one of them.
  */
 function rejectedCount(rejected: unknown, n: number): number {
   const seen = new Set<unknown>();
@@ -317,6 +331,12 @@ function rejectedCount(rejected: unknown, n: number): number {
 
 /** What `/v1/ingest` made of a batch: how many of its events it rejected once it took the batch, or why it didn't. */
 type SendResult = number | 'retry' | 'audit_off' | 'too_large' | 'refused';
+
+/** An `sdk_health` event, and how many kinds of problem it shows (see `#problemKinds`). */
+interface HealthSnapshot {
+  event: WireEvent;
+  problems: number;
+}
 
 /**
  * The transport half of the SDK: a bounded priority queue, salt bootstrap, sampling, gzip batching, retries and
@@ -370,6 +390,9 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
   #saltRetries = 0;
   #configAskedAt = 0;
   #outageWarnedAt = Number.NEGATIVE_INFINITY;
+  /** When the last `sdk_health` snapshot the collector accepted was taken, and how many kinds of problem it showed. */
+  #healthSentAt = Number.NEGATIVE_INFINITY;
+  #healthProblems = 0;
   /** Aborts requests still in flight once shutdown is over, so a hanging collector can't keep the process alive. */
   readonly #abort = new AbortController();
 
@@ -438,15 +461,16 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
     return () => this.#listeners.delete(listener);
   }
 
-  /** Queues an event. Applies sampling. Never throws. */
-  enqueue(event: E, priority: Priority): void {
+  /** Queues an event for the collector and passes it to the exporters. Applies sampling. Never throws. */
+  enqueue(event: E, priority: Priority, options?: EnqueueOptions): void {
     try {
       if (this.#closed) {
         this.#extraDropped.closed++;
         return;
       }
-      if (this.#exporters.length > 0) this.#export(event);
-      if (this.#disabled) return;
+      const to = options?.to;
+      if (this.#exporters.length > 0 && to !== 'collector') this.#export(event);
+      if (this.#disabled || to === 'exporters') return;
       const sampled = this.#sample(event);
       if (!sampled) return;
       this.#queue.push(sampled, priority);
@@ -691,7 +715,7 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
   /** The retry delay after a 429, 503 or failed request: what `Retry-After` says, but never less than the backoff. */
   #backoff(retryAfter: string | null): number {
     const backoff = backoffMs(this.#attempt++, this.#random);
-    return Math.max(backoff, retryAfterMs(retryAfter, Date.now()) ?? 0);
+    return Math.max(backoff, retryAfterMs(retryAfter) ?? 0);
   }
 
   /** Resolves once no user hashing is in progress. */
@@ -971,8 +995,7 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
     // After shutdown every request is aborted at once: trying would only report an outage that isn't one.
     if (this.#disabled || this.#stopped) return;
     this.#drainPendingSalt();
-    // The collector is unreachable (no settings yet, or backing off): move what memory can't comfortably hold to the
-    // spool.
+    // Nothing can be sent (no settings yet, or backing off): spill what memory can't comfortably hold to the spool.
     if (!this.#config || Date.now() < this.#retryAt || !(await this.#replaySpool())) {
       await this.#spill(false);
       return;
@@ -1035,16 +1058,22 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
       // Whatever a spool hands back, a batch that can't be sent is dropped, or it would hold up every later one.
       const events = Array.isArray(batch.events) ? batch.events.filter((event) => !this.#isErased(event)) : [];
       let result: SendResult = 0;
+      let health: HealthSnapshot | undefined;
       try {
-        if (events.length > 0) result = await this.#send(this.#encode([...events, this.#health()]), events.length);
+        if (events.length > 0) {
+          health = this.#dueHealth();
+          result = await this.#send(this.#encode(health ? [...events, health.event] : events), events.length);
+        }
       } catch (error) {
         this.count('send', error);
         result = 'refused';
       }
       if (result === 'retry' || result === 'audit_off') return false;
       let lost = typeof result === 'number' ? result : events.length;
-      if (typeof result === 'number') this.#replayed += events.length - result;
-      else if (result === 'too_large' && events.length > 1) {
+      if (typeof result === 'number') {
+        this.#replayed += events.length - result;
+        if (health) this.#healthSent(health);
+      } else if (result === 'too_large' && events.length > 1) {
         // A proxy in front of the collector may take less than it does: put the batch back in two halves.
         const half = Math.ceil(events.length / 2);
         try {
@@ -1065,17 +1094,45 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
     return true;
   }
 
-  #health(): WireEvent {
+  /**
+   * An `sdk_health` snapshot for the next batch, if one is due: in the first batch, then once a minute, in every batch
+   * sent while shutting down (so the last one has it), and as soon as a kind of problem the last snapshot didn't show
+   * appears. Counters it already showed that keep rising, such as a collector that rejects one kind of event in every
+   * batch, wait for the minute: sending them with every batch is the write this rule saves. Queue depth is left out
+   * too: it moves with every event and between the batches of one flush, and a backlog that matters ends in drops or
+   * failed sends.
+   */
+  #dueHealth(): HealthSnapshot | undefined {
+    const now = Date.now();
+    const problems = this.#problemKinds();
+    if (!this.#closed && now - this.#healthSentAt < HEALTH_INTERVAL_MS && problems <= this.#healthProblems) {
+      return undefined;
+    }
     const s = this.stats();
-    return {
-      id: uuidv7(),
-      ts: Date.now(),
+    const event = {
+      id: uuidv7(now),
+      ts: now,
       type: 'sdk_health',
       queueDepth: s.queueDepth,
       dropped: s.dropped,
       failedFlushes: s.failedFlushes,
       internalErrors: s.internalErrors,
     } as WireEvent;
+    return { event, problems };
+  }
+
+  /** The collector took this snapshot: the next one waits for its minute, or for a new kind of problem. */
+  #healthSent(health: HealthSnapshot): void {
+    this.#healthSentAt = health.event.ts;
+    this.#healthProblems = health.problems;
+  }
+
+  /** Drop reasons, failed sends and internal errors by name that have happened at least once. It only grows. */
+  #problemKinds(): number {
+    let kinds = this.#internalErrors.size + (this.#failedFlushes > 0 ? 1 : 0);
+    for (const n of Object.values(this.#extraDropped)) if (n > 0) kinds++;
+    for (const n of this.#queue.dropped) if (n > 0) kinds++;
+    return kinds;
   }
 
   /** A batch's envelope as UTF-8 JSON. Throws if an event can't be serialised. */
@@ -1113,11 +1170,13 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
     let items = batch.filter((i) => !this.#isErased(i.item));
     let events: WireEvent[] = [];
     let body: Uint8Array | undefined;
+    let health: HealthSnapshot | undefined;
     try {
       while (items.length > 0) {
         const privacy = this.mode !== 'audit';
         events = items.map((i) => (privacy ? stripIdentifying(i.item) : i.item));
-        events.push(this.#health());
+        health = this.#dueHealth();
+        if (health) events.push(health.event);
         body = this.#encode(events);
         if (body.byteLength <= MAX_BATCH_BYTES || items.length === 1) break;
         const half = Math.ceil(items.length / 2);
@@ -1138,11 +1197,13 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
         const shown = 'actor' in event ? { ...stripIdentifying(event), actor: '[hidden]' } : event;
         this.#log('info', `[shardlens dry-run] ${JSON.stringify(shown)}`);
       }
+      if (health) this.#healthSent(health);
       return true;
     }
 
     const result = await this.#send(body, items.length);
     if (typeof result === 'number') {
+      if (health) this.#healthSent(health);
       this.#extraDropped.invalid += result;
       this.#batchCap = Math.min(this.#opts.maxBatchSize, this.#batchCap * 2);
       return true;
@@ -1157,7 +1218,10 @@ export class ShardlensClient<E extends WireEvent = WireEvent> {
     return result !== 'retry';
   }
 
-  /** POSTs one batch of `count` events (plus the health event) to the collector. Never throws for a failed request. */
+  /**
+   * POSTs one batch of `count` events (and an `sdk_health` snapshot after them, when one is due) to the collector.
+   * Never throws for a failed request.
+   */
   async #send(body: Uint8Array, count: number): Promise<SendResult> {
     let res: Response;
     try {

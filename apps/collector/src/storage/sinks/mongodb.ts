@@ -1,5 +1,6 @@
 import { type Collection, MongoClient } from 'mongodb';
 import { databaseName } from '../mongodb/connect.js';
+import { isDuplicateKey } from '../mongodb/duplicate-key.js';
 import type { EventSink, StoredEvent } from '../sink.js';
 
 interface Doc {
@@ -14,9 +15,6 @@ interface Doc {
   saltPeriod: string | null;
   [field: string]: unknown;
 }
-
-/** Duplicate key: the event is already stored (a retried batch). */
-const DUPLICATE = 11000;
 
 /**
  * MongoDB and MongoDB Atlas. One document per event, with the event's own fields at the top level, `_id` set to the
@@ -65,13 +63,8 @@ export class MongoSink implements EventSink {
     try {
       await collection.insertMany(docs, { ordered: false });
     } catch (error) {
-      const failures = (error as { writeErrors?: unknown }).writeErrors;
-      const list = Array.isArray(failures) ? failures : failures ? [failures] : [];
-      const onlyDuplicates =
-        list.length > 0
-          ? list.every((f) => (f as { code?: unknown }).code === DUPLICATE)
-          : (error as { code?: unknown }).code === DUPLICATE;
-      if (!onlyDuplicates) throw error;
+      // Events stored already: a retried batch.
+      if (!isDuplicateKey(error)) throw error;
     }
   }
 

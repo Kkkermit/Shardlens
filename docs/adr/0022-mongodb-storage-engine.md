@@ -31,8 +31,9 @@ dashboard, `@shardlens/client` and the OpenAPI document are shared, so the secon
 
 - **In the bot, nothing else to run.** `createShardlens(client, { mongodb: process.env.MONGODB_URI })`. Once the bot
   knows its application ID, the SDK loads `@shardlens/collector/mongodb` (an optional peer) and hands it its batches
-  in process, through the SDK's `fetch` hook answered by Fastify's `inject`, so batching, retries, the spool and
-  validation are the same code paths as with a collector. No keys, no ports, no Docker. Every process of a sharded
+  in process, through the SDK's `fetch` hook answered by Fastify's `inject` (or, since
+  [0025](0025-in-bot-collector-without-http.md), without Fastify in a process that serves no dashboard), so batching,
+  retries, the spool and validation are the same code paths as with a collector. No keys, no ports, no Docker. Every process of a sharded
   bot writes to the same database and shares one set of keys, generated once per app; background jobs run in one of
   them at a time, on a lease in MongoDB. The dashboard can be served from the bot (`dashboard: { port }`); the first
   process to take the port serves it.
@@ -55,7 +56,13 @@ PostgreSQL. There are no transactions and no change streams, so a standalone ser
 or Atlas: where PostgreSQL relies on a transaction, every MongoDB write is an insert by `_id`, an upsert or a
 conditional update, so a batch that failed partway is completed when the SDK sends it again. Rollups are recomputed
 for each dirty minute and written by a deterministic `_id`, replacing documents rather than incrementing them, so a
-recompute is idempotent and late events are handled the way PostgreSQL handles them. Retention is the same daily job
+recompute is idempotent and late events are handled the way PostgreSQL handles them. Most of each run's window is
+what the previous run wrote, so a recompute writes only the documents whose content changed, and carries only their
+groups up to hours and days; every group of a minute still marked by a run that stopped partway is carried up whole,
+so no hour or day is left behind its minutes. Today's day documents are the exception: they are carried up every 15
+minutes, and every day a run leaves behind is recorded until a later run recomputes it
+([0024](0024-day-rollups-every-15-minutes.md)). A run with no marked minute and no single event in its recent window
+stops after one aggregate that checks for both. Retention is the same daily job
 as on PostgreSQL, deleting by time with each app's settings as they stand; sessions and live-tile shares expire by TTL
 index. Indexes are created when their layout version changes, so a start costs one read.
 

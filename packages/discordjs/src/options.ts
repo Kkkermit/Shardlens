@@ -5,8 +5,11 @@ export type MetricGroup = 'interactions' | 'guilds' | 'rest' | 'gateway' | 'proc
 
 /** The `mongodb` option in full. */
 export interface MongoDBOptions {
-  /** Your MongoDB's connection string (`mongodb://` or `mongodb+srv://`): the `MONGODB_URI` your bot already uses. */
-  uri: string;
+  /**
+   * Your MongoDB's connection string (`mongodb://` or `mongodb+srv://`): the `MONGODB_URI` your bot already uses.
+   * When it is `undefined`, as an unset environment variable gives, the SDK warns once and records nothing.
+   */
+  uri: string | undefined;
   /**
    * The database to keep Shardlens's collections in, when not the one the connection string names (or `shardlens`
    * when it names none): for a database user allowed into one database only. Pass the same to
@@ -34,6 +37,13 @@ export interface MongoDBOptions {
         trustProxy?: boolean | number | undefined;
       }
     | undefined;
+  /**
+   * Days single events (commands, REST calls, custom events, …) are kept, 7 to 90, instead of the dashboard's Settings
+   * (default 35). Fewer days take less space and fewer deletes. Charts by hour and day are kept regardless; command and
+   * server details, funnels and retention cohorts reach back only as far as single events do. Any other value is
+   * ignored with a warning.
+   */
+  rawRetentionDays?: number | undefined;
   /** 32 random bytes, base64, to allow audit mode (`mode: 'audit'`). Kept out of MongoDB: set it from your environment. */
   auditKey?: string | undefined;
   /** Your application's public key, to receive Discord webhook events (needs a public HTTPS dashboard). */
@@ -86,10 +96,21 @@ export interface ShardlensOptions {
   saltPeriod?: SaltPeriod | undefined;
   /** Memory ceiling, in events. Default 10,000. */
   maxQueueSize?: number | undefined;
-  /** Flush interval. Default 5,000 ms. */
+  /**
+   * Flush interval. Default 5,000 ms, or 10,000 ms with `mongodb`. REST calls go to the collector once a minute, and
+   * SDK health about once a minute, whatever this is; exporters get REST calls at every flush.
+   */
   flushIntervalMs?: number | undefined;
   /** Events per batch (max 499 plus one health event). Default 499. */
   maxBatchSize?: number | undefined;
+  /**
+   * How often process and gateway gauges are sampled and sent: memory, event-loop delay, cache sizes, and each shard's
+   * ping and server count. Default 30,000 ms, or 60,000 ms with `mongodb`; from 10,000 to 3,600,000. A longer interval
+   * stores less: at 30 seconds a process with one shard writes 7 rows or documents a window, about 20,000 a day, kept
+   * 30 days. Above a minute, shard pings still go every 30 seconds (about 2,900 a day per shard): the dashboard counts a
+   * shard as down once its last ping is 2 minutes old. To send no gauges, use `disable: ['process']`.
+   */
+  gaugeIntervalMs?: number | undefined;
   /**
    * Option names whose values may be recorded, for slash commands and for the `optionValues` you pass with message
    * commands. Values of user, channel, role, mentionable and attachment options, and any value holding a Discord ID,

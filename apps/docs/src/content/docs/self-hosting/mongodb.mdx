@@ -8,6 +8,7 @@ sidebar:
 import { Aside, Code, TabItem, Tabs } from '@astrojs/starlight/components';
 import mongodb from '../../../../snippets/mongodb.ts?raw';
 import mongodbDashboard from '../../../../snippets/mongodb-dashboard.ts?raw';
+import mongodbRetention from '../../../../snippets/mongodb-retention.ts?raw';
 import CopyPrompt from '../../../components/CopyPrompt.astro';
 import install from '../../../../prompts/install.md?raw';
 
@@ -39,7 +40,11 @@ connection string names (`mongodb+srv://…/mybot` uses `mybot`), or in a databa
 none. If your bot picks its database with a separate setting (mongoose's `dbName`, say), or its database user may use
 one database only, pass it too: `mongodb: { uri: process.env.MONGODB_URI, database: 'mybot' }`, and
 `npx shardlens dashboard --database mybot`. Shardlens opens at most 5 connections per process (10 while it serves the
-dashboard), beside your bot's own; a `maxPoolSize` in the connection string sets another limit.
+dashboard), beside your bot's own, and closes one that has been idle for a minute; `maxPoolSize` and `maxIdleTimeMS`
+in the connection string set other limits.
+
+Each process of the bot takes about 20 MB more memory with Shardlens (14 MB of it JavaScript heap, half of that the
+MongoDB driver), and the one that serves the dashboard about 30 MB, as it also runs the web server.
 
 ### Sharded bots
 
@@ -125,7 +130,7 @@ dashboard off (`SHARDLENS_DASHBOARD=off`) if you want none of its pages, and a r
 
 | Collection                                   | What it holds                                                        |
 | -------------------------------------------- | -------------------------------------------------------------------- |
-| `shardlens_interactions` and other events    | Single events (commands, REST calls, rate limits, custom events, …), kept 35 days by default |
+| `shardlens_interactions` and other events    | Single events (commands, REST calls, rate limits, custom events, …), kept 35 days unless [you choose fewer](#keep-fewer-days) |
 | `shardlens_rollup_1m`, `_1h`, `_1d`          | Counts by minute (14 days), hour (13 months) and day (for good): what long-range charts read |
 | `shardlens_guilds`, `shardlens_guild_events` | The servers the bot is in, and joins and removals                    |
 | `shardlens_uniques`, `shardlens_unique_counts` | Unique-user counts, from hashed users                              |
@@ -133,8 +138,8 @@ dashboard off (`SHARDLENS_DASHBOARD=off`) if you want none of its pages, and a r
 | `shardlens_secrets`                          | The keys and secrets generated on the first start                    |
 | `shardlens_settings`, `_alert_rules`, `_reports`, `_api_keys`, `_sessions`, … | What you set in the dashboard |
 
-Change how long single events are kept in **Settings → Data retention** (7 to 90 days). Unused collections cost
-nothing. To remove Shardlens, stop the bot and drop the collections that start with `shardlens_`.
+Unused collections cost nothing. To remove Shardlens, stop the bot and drop the collections that start with
+`shardlens_`.
 
 ## Privacy and secrets
 
@@ -152,19 +157,62 @@ environment with `mongodb: { uri, auditKey: process.env.SHARDLENS_AUDIT_KEY }` a
 
 ## Size and the Atlas free tier
 
-The free tier allows 512 MB of storage and 100 operations a second.
+The free tier allows 512 MB of storage, counted uncompressed with indexes, and 100 operations a second.
 
-- **Operations** are far off for most bots. Each process writes a batch about every 5 seconds, a few operations whatever
-  the number of events in it; the background jobs add a few a minute, and live tiles cost nothing while no dashboard
-  is open.
-- **Storage** is what fills, mostly with single events, which go after the days set in **Settings → Data retention**.
-  A slash command takes about 360 bytes uncompressed (about 150 on disk), with its share of the unique-user counts and
-  rollups on top. At the default 35 days that is room for roughly 30,000 commands a day; at 14 days, about 75,000.
-- **Counts by hour** are kept 13 months, and grow with how many different commands, servers, languages and outcomes
-  an hour sees rather than with the number of commands. A bot running 1,000 commands a day over 8 commands and 15
-  servers keeps about 1,500 of them a day, some 560 KB with their indexes: about 220 MB once a year has passed.
+**Operations** are far off. Measured with MongoDB's profiler on a bot with one process:
 
-Past that, keep single events for fewer days, or move to a paid tier.
+| The bot                             | Operations a minute | A second |
+| ----------------------------------- | ------------------- | -------- |
+| Idle                                | about 15            | 0.25     |
+| 10 commands a minute (14,000 a day) | about 150           | 2.5      |
+| 60 commands a minute                | about 300           | 5        |
+
+Each process sends what it collected every 10 seconds, one write per collection whatever the number of events in it.
+REST calls and SDK health go once a minute, gauges (memory, ping, caches) once a minute, and a user's unique-user
+documents once a day. The background jobs run in one process: counts by minute and hour every minute, today's daily
+totals every 15 minutes, unique users every 15 minutes, and a minute with nothing new costs two reads and no write.
+
+**Storage** builds up for a year, then stays level. A simulated day of a bot running 1,000 commands a day (8 commands
+in 15 servers, 100 users) stored:
+
+| What              | Each day | Kept                        | Takes                       |
+| ----------------- | -------- | --------------------------- | --------------------------- |
+| Gauges, one shard | 1.5 MB   | 30 days                     | 46 MB                       |
+| Commands          | 0.5 MB   | 35 days, or what you choose | 19 MB                       |
+| REST calls        | 0.4 MB   | 35 days, or what you choose | 15 MB                       |
+| Unique users      | 0.3 MB   | until their salt is deleted | up to 11 MB                 |
+| Counts by minute  | 1.5 MB   | 14 days                     | 21 MB                       |
+| Counts by hour    | 0.9 MB   | 13 months                   | 26 MB a month, up to 350 MB |
+| Counts by day     | 0.1 MB   | for good                    | 3 MB a month                |
+
+That is about 140 MB after a month, and 30 MB more each month after as counts by hour reach back further: near the
+free tier's 512 MB after a year, then level. Counts by hour grow with the variety of what runs in an hour (each command
+in each server and language is a document), so a bot whose commands come from a few servers stores less, and one in
+many more servers more. A bot with no commands still stores its gauges.
+
+To store less:
+
+- Keep single events for [fewer days](#keep-fewer-days).
+- Sample gauges less often: `gaugeIntervalMs: 300_000` (every 5 minutes) takes them from 46 MB to about 21 MB. Shard
+  pings still go every 30 seconds, as the dashboard counts a shard as down once its last ping is 2 minutes old.
+  `disable: ['process']` sends none, and the dashboard's Reliability page then has no memory or ping.
+- Past that, move to a paid tier, or to the [standalone collector](../docker-compose/) on PostgreSQL.
+
+### Keep fewer days
+
+Single events are kept 35 days by default. Fewer days take less space, and the daily job has fewer to delete. Choose
+the number in your bot's code, 7 to 90:
+
+<Code code={mongodbRetention} lang="ts" title="bot.ts" mark={10} />
+
+Each process applies it as it starts, so it wins over **Settings → General**: a dashboard the bot serves shows the
+number there but can't change it. `npx shardlens dashboard` doesn't know the number, so a change made there lasts only
+until the bot next starts. Give every process the same number, or leave it out to choose in Settings instead. The
+collector image takes the same setting as `SHARDLENS_RAW_RETENTION_DAYS`.
+
+What it trades: charts by hour and day are kept regardless, so long-range charts and totals don't change. Command and
+server details, funnels and retention cohorts read single events, so they reach back only as far as single events are
+kept. Events that arrive older than that (from a long outage) are refused.
 
 ## Compared with the other setups
 

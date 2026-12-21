@@ -59,7 +59,7 @@ async function loadCollector(cwd: string): Promise<CollectorModule | undefined> 
   return (await import(pathToFileURL(path).href)) as CollectorModule;
 }
 
-export interface DashboardOptions {
+interface DashboardOptions {
   uri?: string | undefined;
   /** The variable that holds the connection string, when the bot calls it something unusual. */
   envName?: string | undefined;

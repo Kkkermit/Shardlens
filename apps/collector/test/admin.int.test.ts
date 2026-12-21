@@ -1,11 +1,17 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { uuidv7 } from '@shardlens/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startCollector } from '../src/app.js';
+import type { Db } from '../src/db.js';
+import type { Config } from '../src/env.js';
 import { runAlerts } from '../src/jobs/alerts.js';
 import { runReports } from '../src/jobs/reports.js';
+import { LiveHub } from '../src/live.js';
 import { ALERT_METRICS } from '../src/routes/admin.js';
-import { seedKey } from '../src/security/auth.js';
+import { KeyStore, seedKey } from '../src/security/auth.js';
 import { auditCipher } from '../src/security/crypto.js';
+import { buildServer } from '../src/server.js';
+import type { Mongo } from '../src/storage/mongodb/connect.js';
 import {
   APP_ID,
   envelope,
@@ -13,7 +19,9 @@ import {
   INGEST_KEY,
   ingest,
   interaction,
+  mongoStore,
   onPostgres,
+  postgresStore,
   query,
   READ_KEY,
   sdkHasher,
@@ -179,7 +187,7 @@ describe('admin access', () => {
     expect(noCsrf.statusCode).toBe(403);
   });
 
-  it('lets no cache keep an answer: settings, keys, alerts, queries, sign-in errors', async () => {
+  it('lets no cache keep an answer: settings, keys, alerts, metadata, sign-in errors', async () => {
     const admin = { cookies: { shardlens_session: adminCookie } };
     const answers = {
       settings: await h.app.inject({ method: 'GET', url: '/v1/settings', ...admin }),
@@ -340,6 +348,89 @@ describe('admin access', () => {
     const settings = await h.app.inject({ method: 'GET', url: '/v1/settings', cookies: { shardlens_session: former } });
     expect(settings.statusCode).toBe(403);
     expect(settings.json()).toEqual({ error: 'not_a_team_member' });
+  });
+});
+
+describe('raw retention set by the configuration', () => {
+  const settings = () => h.app.inject({ method: 'GET', url: '/v1/settings', ...asAdmin() });
+  const save = (payload: object) => h.app.inject({ method: 'PUT', url: '/v1/settings', ...asAdmin(), payload });
+
+  it('can be changed in Settings while the configuration leaves it out', async () => {
+    expect((await settings()).json()).toMatchObject({ rawRetentionDays: 35, rawRetentionDaysSetByEnvironment: false });
+    expect((await save({ rawRetentionDays: 6 })).statusCode).toBe(400);
+    expect((await save({ rawRetentionDays: 91 })).statusCode).toBe(400);
+    const changed = await save({ rawRetentionDays: 21 });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.json()).toMatchObject({ rawRetentionDays: 21 });
+    expect((await save({ rawRetentionDays: 35 })).statusCode).toBe(200);
+  });
+
+  it('keeps the number the collector was configured with, whatever Settings asks for', async () => {
+    h.config.rawRetentionDays = 14;
+    await h.store.apps.update(APP_ID, { rawRetentionDays: 14 });
+    try {
+      expect((await settings()).json()).toMatchObject({ rawRetentionDays: 14, rawRetentionDaysSetByEnvironment: true });
+      const change = await save({ rawRetentionDays: 30 });
+      expect(change.statusCode).toBe(409);
+      expect(change.json()).toMatchObject({ error: 'raw_retention_set_by_environment' });
+      expect(change.json().message).toContain('SHARDLENS_RAW_RETENTION_DAYS');
+      expect((await h.store.apps.get(APP_ID))?.rawRetentionDays).toBe(14);
+      // Saving the rest of the form, which sends the same number back, still works.
+      const same = await save({ rawRetentionDays: 14, timezone: 'UTC' });
+      expect(same.statusCode).toBe(200);
+      expect(same.json()).toMatchObject({ rawRetentionDays: 14, rawRetentionDaysSetByEnvironment: true });
+    } finally {
+      h.config.rawRetentionDays = undefined;
+      await h.store.apps.update(APP_ID, { rawRetentionDays: 35 });
+    }
+  });
+
+  it('is applied as the collector starts, and each change recorded once in the admin audit', async () => {
+    const backing = await (onPostgres ? postgresStore : mongoStore)();
+    /** Starts a collector with these settings, reads its settings as the owner, and stops it. */
+    const start = async (overrides: Partial<Config>) => {
+      const collector = await startCollector({ ...h.config, ...overrides }, backing.store, []);
+      try {
+        const session = await testSession(backing.store, 'discord', ADMIN);
+        const settings = await collector.server.inject({
+          method: 'GET',
+          url: '/v1/settings',
+          cookies: { shardlens_session: session },
+        });
+        return settings.json() as { rawRetentionDays: number; rawRetentionDaysSetByEnvironment: boolean };
+      } finally {
+        await collector.stop();
+      }
+    };
+    const fromEnvironment = async () =>
+      onPostgres
+        ? (
+            await (backing.db as Db).query<{ details: object }>(
+              "SELECT details FROM admin_audit WHERE action = 'settings_update' ORDER BY id",
+            )
+          ).rows.map((r) => r.details)
+        : (
+            await (backing.mongo as Mongo).c.adminAudit.find({ action: 'settings_update' }).sort({ _id: 1 }).toArray()
+          ).map((d) => d.details);
+    try {
+      expect(await start({})).toMatchObject({ rawRetentionDays: 35, rawRetentionDaysSetByEnvironment: false });
+      expect(await start({ rawRetentionDays: 14 })).toMatchObject({
+        rawRetentionDays: 14,
+        rawRetentionDaysSetByEnvironment: true,
+      });
+      // Every process of a bot applies it as it starts: only the first finds anything to change.
+      await start({ rawRetentionDays: 14 });
+      await start({ rawRetentionDays: 21, mode: 'audit' });
+      expect(await backing.store.apps.get(APP_ID)).toMatchObject({ rawRetentionDays: 21, mode: 'audit' });
+      // Left out again, the number stays what it was, and Settings decides from then on.
+      expect(await start({})).toMatchObject({ rawRetentionDays: 21, rawRetentionDaysSetByEnvironment: false });
+      expect(await fromEnvironment()).toEqual([
+        { fields: ['rawRetentionDays'], by: 'environment' },
+        { fields: ['mode', 'rawRetentionDays'], by: 'environment' },
+      ]);
+    } finally {
+      await backing.close();
+    }
   });
 });
 
@@ -587,14 +678,27 @@ describe('audit mode', () => {
   });
 
   it('cannot be switched on without the audit key on the collector', async () => {
-    // This harness has the key, so the switch works; the negative case is covered by the settings validator.
-    const on = await h.app.inject({
-      method: 'PUT',
-      url: '/v1/settings',
-      ...asAdmin(),
-      payload: { mode: 'audit', auditRetentionDays: 30 },
+    const switchOn = (app: Harness['app']) =>
+      app.inject({
+        method: 'PUT',
+        url: '/v1/settings',
+        ...asAdmin(),
+        payload: { mode: 'audit', auditRetentionDays: 30 },
+      });
+    const keyless = await buildServer({
+      config: { ...h.config, auditKey: undefined },
+      store: h.store,
+      keys: new KeyStore(h.store),
+      live: h.live,
     });
-    expect(on.json()).toMatchObject({ mode: 'audit', auditRetentionDays: 30 });
+    try {
+      const refused = await switchOn(keyless);
+      expect(refused.statusCode).toBe(400);
+      expect(refused.json()).toMatchObject({ error: 'audit_key_missing' });
+    } finally {
+      await keyless.close();
+    }
+    expect((await switchOn(h.app)).json()).toMatchObject({ mode: 'audit', auditRetentionDays: 30 });
   });
 
   it('stores who ran what encrypted, shows it only to admins and logs every view, lookup and export', async () => {
@@ -973,6 +1077,14 @@ describe('every route needs the right credentials', () => {
       ['DELETE', '/v1/keys/1'],
       ['GET', '/v1/alerts'],
       ['POST', '/v1/alerts', {}],
+      ['PATCH', '/v1/alerts/1', { enabled: false }],
+      ['DELETE', '/v1/alerts/1'],
+      ['POST', '/v1/alerts/1/test', {}],
+      ['GET', '/v1/reports'],
+      ['POST', '/v1/reports', {}],
+      ['PATCH', '/v1/reports/1', { enabled: false }],
+      ['DELETE', '/v1/reports/1'],
+      ['POST', '/v1/reports/1/send', {}],
       ['GET', '/v1/audit/log'],
       ['GET', '/v1/audit/top-users'],
       ['GET', '/v1/audit/export.csv'],
@@ -1022,5 +1134,29 @@ describe('reliability, premium and badge queries', () => {
     expect(res.headers['content-type']).toContain('image/svg+xml');
     expect(res.headers['cache-control']).toBe('public, max-age=600');
     expect(res.body).toContain('servers');
+  });
+});
+
+describe('audit mode turned off', () => {
+  it('stores who ran what in no process once audit mode is off, not even one that read the settings before', async () => {
+    // Another process of the bot on the same database, which keeps what it reads of the app's settings for a while.
+    const other = await buildServer({
+      config: h.config,
+      store: h.store,
+      keys: new KeyStore(h.store),
+      live: new LiveHub(h.store.live.channel()),
+    });
+    try {
+      await h.app.inject({ method: 'PUT', url: '/v1/settings', ...asAdmin(), payload: { mode: 'audit' } });
+      const { hasher, period } = await sdkHasher(h.app);
+      const user = (await hasher.hash(USER, period))!;
+      const batch = () => ingest(other, envelope([interaction(user, { actor: { userId: USER } })], { mode: 'audit' }));
+      expect((await batch()).statusCode).toBe(202);
+      await h.app.inject({ method: 'PUT', url: '/v1/settings', ...asAdmin(), payload: { mode: 'privacy' } });
+      const res = await batch();
+      expect(res.json()).toEqual({ error: 'audit_mode_disabled' });
+    } finally {
+      await other.close();
+    }
   });
 });

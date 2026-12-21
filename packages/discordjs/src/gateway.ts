@@ -1,6 +1,6 @@
 import { type Client, Events } from 'discord.js';
 
-/**
+/*
  * Gateway access that works on discord.js 14 and 15 through public APIs only. In 14, `client.ws` has a `shards`
  * collection and shard events are client events; in 15, `client.ws` is `@discordjs/ws`'s manager, pings are in
  * `client.pings` and shard events are emitted on `client.ws` with the shard ID as the last argument.

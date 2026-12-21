@@ -1,8 +1,9 @@
-import { type AnyBulkWriteOperation, type Binary, type Document, MaxKey, MinKey } from 'mongodb';
+import type { AnyBulkWriteOperation, Binary, Document } from 'mongodb';
 import { periodBounds } from '../periods.js';
 import type { UniqueCountDoc, UniqueDoc } from './collections.js';
 import type { Mongo } from './connect.js';
 import { isDuplicateKey } from './duplicate-key.js';
+import { idPrefix } from './query/id-prefix.js';
 
 const DAY = 86_400_000;
 
@@ -20,11 +21,10 @@ export function uniqueId(
 
 /**
  * An app's unique-user documents of one salt period, as a range of `_id` ({@link uniqueId} order), so the `_id` index
- * finds them without an index of their own on a collection this large. A plain document: the driver's filter types
- * have no way to say a range of partial compound IDs.
+ * finds them without an index of their own on a collection this large.
  */
 export function uniquesOfPeriod(appId: string, period: string): Document {
-  return { _id: { $gte: { appId, period, scope: new MinKey() }, $lt: { appId, period, scope: new MaxKey() } } };
+  return idPrefix({ appId, period }, 'scope');
 }
 
 const countId = (
@@ -58,6 +58,9 @@ function countWrite(
     },
   };
 }
+
+/** The scopes counted for the whole period: older versions also wrote `locale` and `install`, which nothing reads. */
+const COUNTED_SCOPES = ['global', 'command', 'guild'];
 
 /**
  * Unique-user counts for every salt whose secret is still there (or one app, or one period): per day with new users
@@ -126,7 +129,7 @@ export async function runUniques(m: Mongo, appId?: string, onlyPeriod?: string, 
         .toArray(),
       c.uniques
         .aggregate<{ _id: { s: string; k: string }; users: number }>([
-          { $match: of },
+          { $match: { ...of, '_id.scope': { $in: COUNTED_SCOPES } } },
           { $group: { _id: { s: '$_id.scope', k: '$_id.scopeKey', h: '$_id.userHash' } } },
           { $group: { _id: { s: '$_id.s', k: '$_id.k' }, users: { $sum: 1 } } },
         ])

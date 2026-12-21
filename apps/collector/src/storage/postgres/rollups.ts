@@ -1,6 +1,7 @@
 import type { Db } from '../../db.js';
 import { COMMAND_KINDS_SQL } from '../../ingest/codes.js';
 import { periodBounds } from '../periods.js';
+import { MAX_DIRTY_SPAN_MS, mergeWindows, minuteRollupFloor, recentWindow } from '../rollup-windows.js';
 
 /**
  * Minute rollups, recomputed from raw rows with upserts so re-running a window never double-counts.
@@ -58,11 +59,12 @@ const MINUTE_SOURCES: readonly string[] = [
           shardlens_hist_sum(hist)
      FROM rest_calls WHERE ts >= $1 AND ts < $2
     GROUP BY app_id, 2, method, route, status`,
+  // Each REST window carries all four counts, mostly zero: a zero adds rows and nothing else.
   `SELECT app_id, date_trunc($3, ts), 'rest.invalid', jsonb_build_object('status', s.status),
           sum(s.n), 0, NULL::double precision, NULL::double precision, NULL::integer[]
      FROM rest_invalid,
           LATERAL (VALUES ('401', count401), ('403', count403), ('429', count429), ('429_shared', shared429)) AS s(status, n)
-    WHERE ts >= $1 AND ts < $2
+    WHERE ts >= $1 AND ts < $2 AND s.n > 0
     GROUP BY app_id, 2, s.status`,
   `SELECT app_id, date_trunc($3, ts), 'rest.ratelimits', jsonb_build_object('scope', scope, 'route', route),
           count(*), sum(retry_after), min(retry_after), max(retry_after), NULL::integer[]
@@ -92,12 +94,29 @@ const MINUTE_SOURCES: readonly string[] = [
     GROUP BY app_id, 2, name`,
 ];
 
-const UPSERT = `ON CONFLICT (app_id, metric, dims_hash, bucket) DO UPDATE
-  SET dims = EXCLUDED.dims, count = EXCLUDED.count, sum = EXCLUDED.sum, min = EXCLUDED.min, max = EXCLUDED.max,
-      hist = EXCLUDED.hist`;
-
 type Grain = 'minute' | 'hour' | 'day';
 const GRAIN_TABLE: Record<Grain, string> = { minute: 'rollup_1m', hour: 'rollup_1h', day: 'rollup_1d' };
+
+/*
+ * Most of each run's window is what the previous run already wrote. Updating a row to the values it holds still writes
+ * a new row version (WAL, index entries, a dead row for vacuum), and an upsert locks the row it conflicts with, which
+ * writes too, even when its WHERE then skips the update. So a recomputed row `s` that matches the stored one is left
+ * out before the INSERT, and one that reaches it is updated only if a figure differs (another run may have written it
+ * in between).
+ *
+ * The stored row is looked up by a subquery per row, not a join: as an anti-join the planner may read the whole table
+ * (all of `rollup_1h`, every minute) where a primary-key probe per row reads a few pages.
+ */
+const CHANGED = (table: string) => `(
+  SELECT (o.dims, o.count, o.sum, o.min, o.max, o.hist) IS NOT DISTINCT FROM (s.dims, s.count, s.sum, s.min, s.max, s.hist)
+    FROM ${table} o WHERE (o.app_id, o.metric, o.dims_hash, o.bucket) = (s.app_id, s.metric, s.dims_hash, s.bucket)
+) IS NOT TRUE`;
+/** For an `INSERT INTO <rollup table> AS r`. */
+const UPSERT = `ON CONFLICT (app_id, metric, dims_hash, bucket) DO UPDATE
+  SET dims = EXCLUDED.dims, count = EXCLUDED.count, sum = EXCLUDED.sum, min = EXCLUDED.min, max = EXCLUDED.max,
+      hist = EXCLUDED.hist
+  WHERE (r.dims, r.count, r.sum, r.min, r.max, r.hist)
+        IS DISTINCT FROM (EXCLUDED.dims, EXCLUDED.count, EXCLUDED.sum, EXCLUDED.min, EXCLUDED.max, EXCLUDED.hist)`;
 
 /** Statements that failed on their data, as `metric grain from–to`. */
 type Skipped = string[];
@@ -123,10 +142,11 @@ async function rollupFromRaw(db: Db, grain: Grain, from: Date, to: Date, skipped
   for (const [i, source] of MINUTE_SOURCES.entries()) {
     await isolated(skipped, `source ${i} by ${grain} ${span(from, to)}`, () =>
       db.query(
-        `INSERT INTO ${GRAIN_TABLE[grain]} (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
-         SELECT s.app_id, s.bucket, s.metric, sha256(convert_to(s.dims::text, 'UTF8')), s.dims,
-                s.count, s.sum, s.min, s.max, s.hist
-           FROM (${source}) AS s(app_id, bucket, metric, dims, count, sum, min, max, hist)
+        `INSERT INTO ${GRAIN_TABLE[grain]} AS r (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
+         SELECT s.app_id, s.bucket, s.metric, s.dims_hash, s.dims, s.count, s.sum, s.min, s.max, s.hist
+           FROM (SELECT *, sha256(convert_to(dims::text, 'UTF8')) AS dims_hash
+                   FROM (${source}) AS q(app_id, bucket, metric, dims, count, sum, min, max, hist)) AS s
+          WHERE ${CHANGED(GRAIN_TABLE[grain])}
          ${UPSERT}`,
         [from, to, grain],
       ),
@@ -138,11 +158,13 @@ async function cascade(db: Db, grain: 'hour' | 'day', from: Date, to: Date, skip
   const table = grain === 'hour' ? 'rollup_1h' : 'rollup_1d';
   await isolated(skipped, `minutes into ${grain}s ${span(from, to)}`, () =>
     db.query(
-      `INSERT INTO ${table} (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
-       SELECT app_id, date_trunc('${grain}', bucket), metric, dims_hash, (array_agg(dims))[1],
-              sum(count), sum(sum), min(min), max(max), shardlens_hist_sum(hist)
-         FROM rollup_1m WHERE bucket >= $1 AND bucket < $2
-        GROUP BY app_id, date_trunc('${grain}', bucket), metric, dims_hash
+      `INSERT INTO ${table} AS r (app_id, bucket, metric, dims_hash, dims, count, sum, min, max, hist)
+       SELECT * FROM (
+         SELECT app_id, date_trunc('${grain}', bucket) AS bucket, metric, dims_hash, (array_agg(dims))[1] AS dims,
+                sum(count) AS count, sum(sum) AS sum, min(min) AS min, max(max) AS max, shardlens_hist_sum(hist) AS hist
+           FROM rollup_1m WHERE bucket >= $1 AND bucket < $2
+          GROUP BY app_id, date_trunc('${grain}', bucket), metric, dims_hash) AS s
+        WHERE ${CHANGED(table)}
        ${UPSERT}`,
       [from, to],
     ),
@@ -153,31 +175,6 @@ const floorTo = (ms: number, step: number) => Math.floor(ms / step) * step;
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
-/** Most late-event history one run recomputes; the rest stays dirty for the next run. */
-const MAX_DIRTY_SPAN_MS = 6 * HOUR;
-/**
- * Ingest marks an event's minute dirty only when it arrives more than 2 minutes late (`LATE_MS` in ingest/write.ts).
- * Anything newer must be inside the next run's recent window, however long after its arrival that run starts.
- */
-const NOT_MARKED_MS = 2 * MINUTE;
-/** Every run recomputes at least this much recent history, whether or not anything was marked. */
-const RECENT_MS = 5 * MINUTE;
-/** A recent window never reaches further back than this; older history relies on dirty marks. */
-const MAX_RECENT_MS = HOUR;
-
-function mergeWindows(windows: [number, number][]): [number, number][] {
-  const sorted = [...windows].sort((a, b) => a[0] - b[0]);
-  const out: [number, number][] = [];
-  for (const [from, to] of sorted) {
-    const last = out.at(-1);
-    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
-    else out.push([from, to]);
-  }
-  return out;
-}
-
-/** Minute rollups are kept 14 days; their partitions start at this day boundary. */
-const MINUTE_RETENTION_DAYS = 13;
 
 /** The longest raw retention of any app: raw partitions are shared, so they are kept that long. */
 export async function rawRetentionDays(db: Db): Promise<number> {
@@ -185,10 +182,39 @@ export async function rawRetentionDays(db: Db): Promise<number> {
   return res.rows[0]?.days ?? 35;
 }
 
+/** The days in [from, to) (UTC midnights) less those in `except`, as runs of consecutive days. */
+function dayRanges(from: number, to: number, except: ReadonlySet<number>): [number, number][] {
+  const days: [number, number][] = [];
+  for (let day = from; day < to; day += DAY) if (!except.has(day)) days.push([day, day + DAY]);
+  return mergeWindows(days);
+}
+
+/**
+ * Recomputes the days in [from, to) for every group: from minute rows where minute rollups still exist, and straight
+ * from raw rows before that while they are retained.
+ */
+async function rollupDays(
+  db: Db,
+  from: number,
+  to: number,
+  now: Date,
+  rawDays: number,
+  skipped: Skipped | undefined,
+): Promise<void> {
+  const minuteFloor = minuteRollupFloor(now);
+  const rawFloor = floorTo(now.getTime(), DAY) - (rawDays - 1) * DAY;
+  if (to > minuteFloor) await cascade(db, 'day', new Date(Math.max(from, minuteFloor)), new Date(to), skipped);
+  if (from < minuteFloor && Math.min(to, minuteFloor) > rawFloor) {
+    const window = [new Date(Math.max(from, rawFloor)), new Date(Math.min(to, minuteFloor))] as const;
+    await rollupFromRaw(db, 'day', ...window, skipped);
+  }
+}
+
 /**
  * Recomputes rollups for [from, to): minute rows where minute rollups still exist (last 14 days), then each whole
  * hour and day either from those minutes or, for older periods, straight from raw rows while they are retained.
- * Periods older than raw retention are left alone, so a recompute never shrinks a rollup.
+ * Periods older than raw retention are left alone, so a recompute never shrinks a rollup. Days in `later` are left
+ * for the caller.
  */
 export async function backfillRollups(
   db: Db,
@@ -197,9 +223,10 @@ export async function backfillRollups(
   now = new Date(),
   rawDays?: number,
   skipped?: Skipped,
+  later: ReadonlySet<number> = new Set(),
 ): Promise<void> {
   const keepRaw = rawDays ?? (await rawRetentionDays(db));
-  const minuteFloor = floorTo(now.getTime(), DAY) - MINUTE_RETENTION_DAYS * DAY;
+  const minuteFloor = minuteRollupFloor(now);
   const rawFloor = floorTo(now.getTime(), DAY) - (keepRaw - 1) * DAY;
   const start = from.getTime();
   const end = to.getTime();
@@ -213,32 +240,29 @@ export async function backfillRollups(
     const window = [new Date(Math.max(hourFrom, rawFloor)), new Date(Math.min(hourTo, minuteFloor))] as const;
     await rollupFromRaw(db, 'hour', ...window, skipped);
   }
-  const dayFrom = floorTo(start, DAY);
-  const dayTo = floorTo(end - 1, DAY) + DAY;
-  if (dayTo > minuteFloor) await cascade(db, 'day', new Date(Math.max(dayFrom, minuteFloor)), new Date(dayTo), skipped);
-  if (dayFrom < minuteFloor && Math.min(dayTo, minuteFloor) > rawFloor) {
-    const window = [new Date(Math.max(dayFrom, rawFloor)), new Date(Math.min(dayTo, minuteFloor))] as const;
-    await rollupFromRaw(db, 'day', ...window, skipped);
+  for (const [dayFrom, dayTo] of dayRanges(floorTo(start, DAY), floorTo(end - 1, DAY) + DAY, later)) {
+    await rollupDays(db, dayFrom, dayTo, now, keepRaw, skipped);
   }
 }
 
 /**
  * The every-minute rollup run: recent minutes plus minutes marked dirty by late events (merged into ranges and capped
- * per run), then the hours and days they belong to, so hourly and daily charts are at most a minute behind.
+ * per run), then the hours and days they belong to, so hourly charts are at most a minute behind. `since` is when the
+ * previous run started ({@link recentWindow}).
  *
- * The recent window reaches back to before the previous run started (`since`), less the age at which ingest starts
- * marking events late, so an event that wasn't marked is always inside some run's window, even when runs fall behind.
+ * With `days: false` a run records today in `rollup_days_behind` and leaves its daily rollups as they are. A run with
+ * `days` (the default) recomputes each recorded day whole once its own minutes are written, then forgets the day.
+ *
  * Dirty marks are taken at the start: a late event committed while this run works marks its minute again for the
  * next run, instead of having its mark deleted by this one. Marks of a run that fails are put back.
  */
 export async function runRollups(
   db: Db,
   now = new Date(),
-  opts: { since?: Date | undefined } = {},
+  opts: { since?: Date | undefined; days?: boolean | undefined } = {},
 ): Promise<{ windows: number; skipped: string[] }> {
-  const end = floorTo(now.getTime(), MINUTE) + MINUTE;
-  const sinceFrom = opts.since ? floorTo(opts.since.getTime() - NOT_MARKED_MS, MINUTE) : end;
-  const recentFrom = Math.max(end - MAX_RECENT_MS, Math.min(end - RECENT_MS, sinceFrom));
+  const refresh = opts.days ?? true;
+  const { from: recentFrom, end } = recentWindow(now, opts.since);
   const claimed = await db.query<{ app_id: string; bucket: Date }>(
     `DELETE FROM dirty_buckets WHERE bucket IN (
        SELECT DISTINCT bucket FROM dirty_buckets WHERE bucket < $1 ORDER BY bucket LIMIT $2
@@ -254,7 +278,28 @@ export async function runRollups(
   const skipped: string[] = [];
   try {
     const rawDays = await rawRetentionDays(db);
-    for (const [from, to] of windows) await backfillRollups(db, new Date(from), new Date(to), now, rawDays, skipped);
+    const today = floorTo(now.getTime(), DAY);
+    let behind: number[] = [];
+    if (refresh) {
+      const res = await db.query<{ day: Date }>('SELECT day FROM rollup_days_behind');
+      behind = res.rows.map((r) => r.day.getTime());
+    } else {
+      // Recorded first, so a run that fails partway has left nothing behind unrecorded.
+      await db.query('INSERT INTO rollup_days_behind (day) VALUES ($1) ON CONFLICT DO NOTHING', [new Date(today)]);
+    }
+    // Those it refreshes are recomputed whole after the windows, once their minutes are written.
+    const later = new Set(refresh ? behind : [today]);
+    for (const [from, to] of windows) {
+      await backfillRollups(db, new Date(from), new Date(to), now, rawDays, skipped, later);
+    }
+    if (behind.length > 0) {
+      for (const [from, to] of mergeWindows(behind.map((d): [number, number] => [d, d + DAY]))) {
+        await rollupDays(db, from, to, now, rawDays, skipped);
+      }
+      await db.query('DELETE FROM rollup_days_behind WHERE day = ANY($1::timestamptz[])', [
+        behind.map((d) => new Date(d)),
+      ]);
+    }
   } catch (error) {
     if (claimed.rows.length > 0) {
       await db
@@ -276,7 +321,7 @@ export async function runRollups(
  * when the last run marks them final; a final row is never written again.
  *
  * A week that spans two periods gets no count: the same person has a different hash in each, so the users of the two
- * parts can't be told apart, and writing each part in turn left whichever came last.
+ * parts can't be told apart.
  */
 export async function runUniques(db: Db, appId?: string, onlyPeriod?: string, final = false): Promise<void> {
   const periods = await db.query<{ app_id: string; period: string }>(
@@ -302,7 +347,9 @@ export async function runUniques(db: Db, appId?: string, onlyPeriod?: string, fi
         GROUP BY u.app_id, u.day, u.scope, u.scope_key
        ON CONFLICT (app_id, grain, start_day, scope, scope_key) DO UPDATE
          SET users = EXCLUDED.users, new_users = EXCLUDED.new_users, final = EXCLUDED.final
-         WHERE NOT unique_counts.final`,
+         WHERE NOT unique_counts.final
+           AND (unique_counts.users, unique_counts.new_users, unique_counts.final)
+               IS DISTINCT FROM (EXCLUDED.users, EXCLUDED.new_users, EXCLUDED.final)`,
       params,
     );
     const start = new Date(bounds.start).toISOString().slice(0, 10);
@@ -316,18 +363,20 @@ export async function runUniques(db: Db, appId?: string, onlyPeriod?: string, fi
        HAVING date_trunc('week', day)::date >= $4::date AND date_trunc('week', day)::date + 7 <= $5::date
        ON CONFLICT (app_id, grain, start_day, scope, scope_key) DO UPDATE
          SET users = EXCLUDED.users, final = EXCLUDED.final
-         WHERE NOT unique_counts.final`,
+         WHERE NOT unique_counts.final
+           AND (unique_counts.users, unique_counts.final) IS DISTINCT FROM (EXCLUDED.users, EXCLUDED.final)`,
       [...params, start, end],
     );
-    // Whole period, every scope (start_day = first day of the period).
+    // Whole period, by the scopes ingest writes (older versions also wrote `locale` and `install`, which nothing reads).
     await db.query(
       `INSERT INTO unique_counts (app_id, grain, start_day, scope, scope_key, users, new_users, final)
        SELECT app_id, 'month', $4::date, scope, scope_key, count(DISTINCT user_hash), 0, $3
-         FROM uniques WHERE app_id = $1 AND period = $2
+         FROM uniques WHERE app_id = $1 AND period = $2 AND scope IN ('global', 'command', 'guild')
         GROUP BY app_id, scope, scope_key
        ON CONFLICT (app_id, grain, start_day, scope, scope_key) DO UPDATE
          SET users = EXCLUDED.users, final = EXCLUDED.final
-         WHERE NOT unique_counts.final`,
+         WHERE NOT unique_counts.final
+           AND (unique_counts.users, unique_counts.final) IS DISTINCT FROM (EXCLUDED.users, EXCLUDED.final)`,
       [...params, start],
     );
   }

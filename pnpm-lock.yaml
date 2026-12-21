@@ -204,7 +204,7 @@ catalogs:
 overrides:
   form-data@<4.0.6: ^4.0.6
   archiver-utils>glob: ^14.0.2
-  ws@<8.23.0: ^8.23.0
+  ws@>=8.0.0 <8.23.0: ^8.23.3
   minimatch@>=11.0.0 <11.0.10: ^11.0.10
 
 importers:
@@ -283,6 +283,9 @@ importers:
       pg:
         specifier: ^8.23.1
         version: 8.23.1
+      secure-json-parse:
+        specifier: ^4.1.1
+        version: 4.1.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7

@@ -508,7 +508,7 @@ export async function growth(db: Db, appId: string, spec: Spec<'growth'>, now: D
   return {
     daily: daily.rows,
     sizeAtInstall: sizes.rows,
-    activation: { ...act, rate: act && act.joined > 0 ? act.activated / act.joined : null },
+    activation: { ...act, rate: act.joined > 0 ? act.activated / act.joined : null },
     installs: inactive.rows[0],
     cohorts: cohorts.rows,
     lifetimes: lifetimes.rows,

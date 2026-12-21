@@ -90,6 +90,11 @@ function custom(name = 'ticket_opened'): WireEvent {
   return { id: uuidv7(), ts: Date.now(), type: 'custom', name, props: {} } as WireEvent;
 }
 
+/** How many of a batch's events are not its `sdk_health` snapshot. */
+const sentEvents = (s: Sent) => s.body.events.filter((e) => e.type !== 'sdk_health').length;
+/** Whether a batch carries an `sdk_health` snapshot, which goes after its events. */
+const withHealth = (s: Sent) => s.body.events.at(-1)?.type === 'sdk_health';
+
 afterEach(async () => {
   vi.useRealTimers();
   await Promise.all(clients.splice(0).map((c) => c.shutdown({ timeoutMs: 10 })));
@@ -378,7 +383,9 @@ describe('ShardlensClient', () => {
     await settle();
     for (let i = 0; i < 4; i++) client.enqueue(custom(), 2);
     await client.flush();
-    expect(collector.sent.map((s) => s.body.events.length - 1)).toEqual([4, 2, 1, 2, 1]);
+    expect(collector.sent.map(sentEvents)).toEqual([4, 2, 1, 2, 1]);
+    // A refused batch didn't deliver its health snapshot, so the next one carries it again until one is accepted.
+    expect(collector.sent.map(withHealth)).toEqual([true, true, true, false, false]);
     expect(client.stats().queueDepth).toBe(0);
 
     const single = fakeCollector({ ingest: [{ status: 413 }] });
@@ -430,7 +437,8 @@ describe('ShardlensClient', () => {
     await client.flush();
     expect(collector.sent.length).toBeGreaterThan(1);
     for (const s of collector.sent) expect(JSON.stringify(s.body).length).toBeLessThanOrEqual(1024 * 1024);
-    expect(collector.sent.reduce((n, s) => n + s.body.events.length - 1, 0)).toBe(400);
+    expect(collector.sent.reduce((n, s) => n + sentEvents(s), 0)).toBe(400);
+    expect(collector.sent.filter(withHealth)).toHaveLength(1);
   });
 
   it('strips actor data unless both the SDK and the collector are in audit mode', async () => {
@@ -621,6 +629,91 @@ describe('ShardlensClient', () => {
   });
 });
 
+describe('sdk_health', () => {
+  const accepted: Reply = { status: 202, body: { accepted: 1, duplicates: 0, rejected: [] } };
+
+  /** Queues one event and flushes: whether the batch that went carried a health snapshot. */
+  async function sendOne(client: ShardlensClient, sent: Sent[]): Promise<boolean> {
+    client.enqueue(custom(), 2);
+    await client.flush();
+    const last = sent.at(-1);
+    return last !== undefined && withHealth(last);
+  }
+
+  it('goes with the first batch, then with one batch a minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const collector = fakeCollector();
+    const { client } = makeClient({ fetch: collector.fetch });
+    await settle();
+    expect(await sendOne(client, collector.sent)).toBe(true);
+    expect(await sendOne(client, collector.sent)).toBe(false);
+    vi.setSystemTime(Date.now() + 59_000);
+    expect(await sendOne(client, collector.sent)).toBe(false);
+    vi.setSystemTime(Date.now() + 1_000);
+    expect(await sendOne(client, collector.sent)).toBe(true);
+    expect(await sendOne(client, collector.sent)).toBe(false);
+    expect(collector.sent).toHaveLength(5);
+    expect(collector.sent[0]?.body.events.at(-1)).toMatchObject({
+      type: 'sdk_health',
+      queueDepth: 0,
+      failedFlushes: 0,
+      internalErrors: {},
+    });
+  });
+
+  it('goes at once for a new kind of problem, while more of one already reported waits for the minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const collector = fakeCollector({ ingest: [accepted, accepted, accepted, accepted, accepted, { status: 503 }] });
+    const { client } = makeClient({ fetch: collector.fetch, maxQueueSize: 1, random: () => 0 });
+    await settle();
+    expect(await sendOne(client, collector.sent)).toBe(true);
+
+    client.count('track_invalid');
+    expect(await sendOne(client, collector.sent)).toBe(true);
+    expect(collector.sent.at(-1)?.body.events.at(-1)).toMatchObject({ internalErrors: { track_invalid: 1 } });
+    client.count('track_invalid');
+    expect(await sendOne(client, collector.sent)).toBe(false);
+
+    client.enqueue(custom(), 2); // the queue holds one event: the second is dropped
+    expect(await sendOne(client, collector.sent)).toBe(true);
+    expect(collector.sent.at(-1)?.body.events.at(-1)).toMatchObject({ dropped: { p2: 1 } });
+    expect(await sendOne(client, collector.sent)).toBe(false);
+
+    // A first failed send: the batch that gets through after it says so.
+    expect(await sendOne(client, collector.sent)).toBe(false);
+    expect(client.stats().failedFlushes).toBe(1);
+    vi.setSystemTime(Date.now() + 1_000);
+    await client.flush();
+    expect(collector.sent).toHaveLength(7);
+    expect(collector.sent.at(-1)?.body.events.at(-1)).toMatchObject({ type: 'sdk_health', failedFlushes: 1 });
+  });
+
+  it('keeps a snapshot due until a batch carrying it is accepted', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const collector = fakeCollector({
+      ingest: [accepted, { status: 400, body: { error: 'invalid_batch' } }, { status: 413 }],
+    });
+    const { client } = makeClient({ fetch: collector.fetch });
+    await settle();
+    expect(await sendOne(client, collector.sent)).toBe(true);
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await sendOne(client, collector.sent)).toBe(true); // refused as invalid
+    expect(await sendOne(client, collector.sent)).toBe(true); // too large
+    expect(await sendOne(client, collector.sent)).toBe(true); // accepted
+    expect(await sendOne(client, collector.sent)).toBe(false);
+  });
+
+  it('goes with every batch sent while shutting down, so the last numbers reach the collector', async () => {
+    const collector = fakeCollector();
+    const { client } = makeClient({ fetch: collector.fetch });
+    await settle();
+    expect(await sendOne(client, collector.sent)).toBe(true);
+    client.enqueue(custom(), 2);
+    await client.shutdown({ timeoutMs: 1_000 });
+    expect(collector.sent.map(withHealth)).toEqual([true, true]);
+  });
+});
+
 describe('spool', () => {
   /** An in-memory EventSpool (the file implementation lives in @shardlens/discordjs). */
   function memorySpool(capacity = Number.POSITIVE_INFINITY) {
@@ -795,6 +888,17 @@ describe('spool', () => {
     expect(spool.size() + client.stats().queueDepth).toBe(300);
   });
 
+  it('sends a health snapshot with the first spooled batch it replays, not with every one', async () => {
+    const spool = memorySpool();
+    for (const name of ['a', 'b', 'c']) await spool.write([custom(name)]);
+    const collector = fakeCollector();
+    const { client } = makeClient({ fetch: collector.fetch, spool });
+    await settle();
+    await client.flush();
+    expect(collector.sent.map(sentEvents)).toEqual([1, 1, 1]);
+    expect(collector.sent.map(withHealth)).toEqual([true, false, false]);
+  });
+
   it('splits a spooled batch the collector finds too large instead of dropping it', async () => {
     const spool = memorySpool();
     await spool.write([custom('a'), custom('b'), custom('c'), custom('d')]);
@@ -804,7 +908,8 @@ describe('spool', () => {
     await settle();
     await client.flush();
     // 4 is too large and goes back as 2 + 2; then the single event is too large on its own and is dropped.
-    expect(collector.sent.map((s) => s.body.events.length - 1)).toEqual([4, 1, 2, 2]);
+    expect(collector.sent.map(sentEvents)).toEqual([4, 1, 2, 2]);
+    expect(collector.sent.map(withHealth)).toEqual([true, true, true, false]);
     expect(spool.size()).toBe(0);
     expect(client.stats()).toMatchObject({ replayed: 4, dropped: { invalid: 1 } });
   });
@@ -940,6 +1045,20 @@ describe('exporters', () => {
     expect(rec.seen[0]?.user).toBe('');
     expect(rec.seen[0]).not.toHaveProperty('actor');
     expect(collector.sent).toHaveLength(0); // sampled out of the batch, but the exporter counted it
+  });
+
+  it('gives an event to the exporters alone, or to the collector alone, when asked', async () => {
+    const rec = recorder();
+    const collector = fakeCollector();
+    const { client } = makeClient({ fetch: collector.fetch, exporters: [rec.exporter] });
+    await settle();
+    client.enqueue(custom('both'), 2);
+    client.enqueue(custom('exporters_only'), 2, { to: 'exporters' });
+    client.enqueue(custom('collector_only'), 2, { to: 'collector' });
+    await client.flush();
+    expect(rec.seen.map((e) => e.name)).toEqual(['both', 'exporters_only']);
+    const stored = collector.sent.flatMap((s) => s.body.events).filter((e) => e.type === 'custom');
+    expect(stored.map((e) => e.name)).toEqual(['both', 'collector_only']);
   });
 
   it('catches and counts exporter failures without affecting the batch', async () => {

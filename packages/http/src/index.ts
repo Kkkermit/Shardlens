@@ -51,7 +51,7 @@ export interface ShardlensHttpOptions {
   mode?: 'privacy' | 'audit' | undefined;
   /** Audit mode only: send each user's username and avatar with their ID. Default `true`; `false` records IDs only. */
   auditIncludeProfile?: boolean | undefined;
-  /** Informational; the collector decides. Default `'month'`. */
+  /** Has no effect: the collector decides the salt period, and the SDK hashes with the salts it is given. */
   saltPeriod?: SaltPeriod | undefined;
   /**
    * Option names whose values may be recorded. Values of user, channel, role, mentionable and attachment options, and

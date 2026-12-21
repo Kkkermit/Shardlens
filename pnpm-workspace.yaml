@@ -35,7 +35,7 @@ overrides:
   # archiver-utils only calls glob.sync, which glob 14 still has.
   archiver-utils>glob: ^14.0.2
   # GHSA-37g9-w4hg-h9qr (fixed in ws 8.23.0), reached through discord.js > @discordjs/ws (examples and tests).
-  ws@<8.23.0: ^8.23.0
+  ws@>=8.0.0 <8.23.0: ^8.23.3
   # GHSA-3924-r96c-gp9w (fixed in minimatch 11.0.10), reached through @fastify/static > glob, whose range allows it.
   minimatch@>=11.0.0 <11.0.10: ^11.0.10
 

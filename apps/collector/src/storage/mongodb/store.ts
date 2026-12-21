@@ -1,3 +1,4 @@
+import { StoredUniques } from '../../ingest/stored-uniques.js';
 import type {
   AdminAuditStorage,
   AlertStorage,
@@ -65,12 +66,13 @@ export class MongoStore implements Store {
     this.sessions = mongoSessions(m);
     this.settings = mongoSettings(m);
     this.salts = mongoSalts(m);
-    this.ingest = mongoIngest(m);
+    const storedUniques = new StoredUniques();
+    this.ingest = mongoIngest(m, storedUniques);
     this.webhookEvents = mongoWebhookEvents(m);
     this.query = mongoQuery(m);
     this.alerts = mongoAlerts(m);
     this.reports = mongoReports(m);
-    this.privacy = mongoPrivacy(m);
+    this.privacy = mongoPrivacy(m, storedUniques);
     this.adminAudit = mongoAdminAudit(m);
     this.live = mongoLive(m);
     this.jobs = mongoJobs(m);

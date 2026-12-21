@@ -2,6 +2,9 @@ import type { Logger } from '@shardlens/core';
 import type { Client } from 'discord.js';
 import type { MongoDBOptions } from './options.js';
 
+/** The `mongodb` option once checked: a connection string is there. */
+export type CheckedMongoDBOptions = MongoDBOptions & { uri: string };
+
 /** What `@shardlens/collector/mongodb` hands back (the SDK has no build dependency on the collector). */
 interface InBotCollector {
   fetch: typeof fetch;
@@ -12,7 +15,7 @@ interface InBotCollector {
 
 export interface CollectorModule {
   startMongoCollector(
-    options: MongoDBOptions & { appId: string; mode?: 'audit' | 'privacy' | undefined },
+    options: CheckedMongoDBOptions & { appId: string; mode?: 'audit' | 'privacy' | undefined },
   ): Promise<InBotCollector>;
 }
 
@@ -21,6 +24,8 @@ const COLLECTOR_MODULE = '@shardlens/collector/mongodb';
 
 /** How long the transport lets a request take (its own timeout, in `@shardlens/core`). */
 const REQUEST_TIMEOUT_MS = 10_000;
+/** `shutdown()`'s default `timeoutMs`. */
+const SHUTDOWN_TIMEOUT_MS = 2_000;
 
 const isTimeout = (reason: unknown) => (reason as { name?: unknown } | null)?.name === 'TimeoutError';
 
@@ -32,7 +37,7 @@ const isTimeout = (reason: unknown) => (reason as { name?: unknown } | null)?.na
  */
 export class MongoDBCollector {
   readonly #client: Client;
-  readonly #settings: MongoDBOptions;
+  readonly #settings: CheckedMongoDBOptions;
   readonly #mode: 'audit' | 'privacy' | undefined;
   readonly #logger: Logger;
   readonly #load: () => Promise<CollectorModule>;
@@ -42,7 +47,7 @@ export class MongoDBCollector {
 
   constructor(
     client: Client,
-    settings: MongoDBOptions,
+    settings: CheckedMongoDBOptions,
     mode: 'audit' | 'privacy' | undefined,
     logger: Logger,
     load: () => Promise<CollectorModule> = () => import(COLLECTOR_MODULE) as Promise<CollectorModule>,
@@ -64,11 +69,27 @@ export class MongoDBCollector {
     return collector.fetch(input, { ...init, signal });
   };
 
-  async close(): Promise<void> {
+  /**
+   * Stops the collector, waiting at most `timeoutMs` for it: with MongoDB not answering, the driver's close can take a
+   * minute or more, and the bot's shutdown must not wait for that. The close goes on in the background.
+   */
+  async close(timeoutMs = SHUTDOWN_TIMEOUT_MS): Promise<void> {
     this.#closing.abort();
     this.#onClose?.();
     const started = this.#started;
-    if (started) await (await started.catch(() => undefined))?.close();
+    if (!started) return;
+    const closed = started.then(
+      (collector) => collector.close(),
+      () => undefined,
+    );
+    closed.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+    });
+    await Promise.race([closed, waited]);
+    clearTimeout(timer);
   }
 
   #collector(): Promise<InBotCollector> {

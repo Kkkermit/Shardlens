@@ -4,7 +4,8 @@ import type { EventSpool, WireEvent } from '@shardlens/core';
 
 /**
  * `seg-<ms>-<seq>-<bytes>.ndjson`. The size is in the name so one directory listing gives the folder's real size: the
- * shards of a bot often share a folder, and each writes and deletes segments. Earlier versions left the size out.
+ * shards of a bot often share a folder, and each writes and deletes segments. Segments left by versions that wrote no
+ * size are measured with `stat`.
  */
 const SEGMENT = /^seg-(\d{13})-(\d{6})(?:-(\d{1,12}))?\.ndjson$/;
 const TEMP = /^seg-\d{13}-\d{6}(?:-\d{1,12})?\.ndjson\.tmp$/;

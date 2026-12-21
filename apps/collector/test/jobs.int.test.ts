@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { uuidv7 } from '@shardlens/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createPool, transaction } from '../src/db.js';
+import { createPool, type Db, transaction } from '../src/db.js';
 import {
   dropExpiredPartitions,
   ensurePartitions,
   ensurePartitionsPatiently,
 } from '../src/storage/postgres/partitions.js';
+import { runRollups } from '../src/storage/postgres/rollups.js';
 import { activeSalts, ensureSalt, UPCOMING_SALT_MS } from '../src/storage/salts.js';
 import { APP_ID, type Harness, onPostgres, startHarness } from './harness.js';
 
@@ -33,12 +34,32 @@ const custom = (name: string, ts: number) =>
     name,
   ]);
 
-async function rolledUp(name: string, bucket: number): Promise<number> {
+async function rolledUp(name: string, bucket: number, table = 'rollup_1m'): Promise<number> {
   const res = await h.db.query<{ n: number }>(
-    'SELECT coalesce(sum(count), 0)::int AS n FROM rollup_1m WHERE metric = $1 AND bucket = $2',
+    `SELECT coalesce(sum(count), 0)::int AS n FROM ${table} WHERE metric = $1 AND bucket = $2`,
     [`custom.${name}`, new Date(bucket)],
   );
   return res.rows[0]?.n ?? 0;
+}
+
+/** Each rollup row's version: a row that is written again, even with the same values, gets a new one. */
+async function versions(): Promise<Map<string, string>> {
+  const res = await h.db.query<{ row: string; xmin: string }>(
+    `SELECT concat_ws(' ', t, metric, bucket, encode(dims_hash, 'hex')) AS row, xmin::text AS xmin
+       FROM (SELECT '1m' AS t, *, xmin FROM rollup_1m UNION ALL SELECT '1h', *, xmin FROM rollup_1h
+             UNION ALL SELECT '1d', *, xmin FROM rollup_1d) AS r
+      WHERE app_id = $1`,
+    [APP_ID],
+  );
+  return new Map(res.rows.map((r) => [r.row, r.xmin]));
+}
+
+/** The rows written since `before`, as `grain metric`. */
+async function rewrittenSince(before: Map<string, string>): Promise<string[]> {
+  return [...(await versions())]
+    .filter(([row, xmin]) => before.get(row) !== xmin)
+    .map(([row]) => row.split(' ').slice(0, 2).join(' '))
+    .sort();
 }
 
 describe.runIf(onPostgres)('rollup runs', () => {
@@ -89,6 +110,57 @@ describe.runIf(onPostgres)('rollup runs', () => {
     await run;
     await h.store.jobs.runRollups();
     expect(await rolledUp('raced', bucket)).toBe(2);
+  });
+
+  it('rewrites no rollup row when nothing changed, and only the minute, hour and day of a new event', async () => {
+    const ts = Date.now() - 20_000;
+    await custom('steady', ts);
+    await custom('steady_beside', ts);
+    await h.store.jobs.runRollups();
+    const first = await versions();
+    expect([...first.keys()].filter((row) => row.includes('custom.steady'))).toHaveLength(6);
+
+    await h.store.jobs.runRollups();
+    expect(await versions()).toEqual(first);
+
+    await custom('steady', ts + 1);
+    await h.store.jobs.runRollups();
+    expect(await rewrittenSince(first)).toEqual(['1d custom.steady', '1h custom.steady', '1m custom.steady']);
+  });
+
+  it('rewrites no day row in a run without days, and only the changed one in the next run with days', async () => {
+    const ts = Date.now() - 20_000;
+    await custom('days_later', ts);
+    await h.store.jobs.runRollups();
+    const first = await versions();
+    await custom('days_later', ts + 1);
+    await h.store.jobs.runRollups(new Date(), { days: false });
+    expect(await rewrittenSince(first)).toEqual(['1h custom.days_later', '1m custom.days_later']);
+    const second = await versions();
+    await h.store.jobs.runRollups();
+    expect(await rewrittenSince(second)).toEqual(['1d custom.days_later']);
+    expect(await rolledUp('days_later', Math.floor(ts / DAY) * DAY, 'rollup_1d')).toBe(2);
+  });
+
+  it('keeps today recorded when a run without days fails partway, for a run with days the next day', async () => {
+    const ts = Date.now() - 20_000;
+    const day = Math.floor(ts / DAY) * DAY;
+    await h.store.jobs.runRollups();
+    await custom('failed_without_days', ts);
+    const failing = {
+      query: (sql: string, params?: unknown[]) =>
+        sql.includes('INSERT INTO rollup_1h') ? Promise.reject(new Error('connection lost')) : h.db.query(sql, params),
+    } as unknown as Db;
+    await expect(runRollups(failing, new Date(), { days: false })).rejects.toThrow('connection lost');
+    expect(await rolledUp('failed_without_days', minuteOf(ts))).toBe(1);
+    expect(await rolledUp('failed_without_days', day, 'rollup_1d')).toBe(0);
+    const recorded = await h.db.query<{ day: Date }>('SELECT day FROM rollup_days_behind');
+    expect(recorded.rows.map((r) => r.day.getTime())).toContain(day);
+
+    // Nothing runs again until the next day, and that run's own window is long past the event.
+    await h.store.jobs.runRollups(new Date(day + DAY + 10 * MINUTE));
+    expect(await rolledUp('failed_without_days', day, 'rollup_1d')).toBe(1);
+    expect((await h.db.query('SELECT day FROM rollup_days_behind')).rows).toEqual([]);
   });
 
   it('skips rows the database cannot aggregate, and still rolls up every other metric', async () => {

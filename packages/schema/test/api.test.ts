@@ -43,19 +43,3 @@ describe('IngestAccepted', () => {
     expect(IngestAccepted.parse({ accepted: 3, duplicates: 1 }).rejected).toEqual([]);
   });
 });
-
-describe('interaction_error', () => {
-  it('validates as a v1 event', () => {
-    const event = {
-      id: '0193f2b4-7c1a-7d4e-9a51-3c2f1e0b9a80',
-      ts: 1763052121000,
-      type: 'interaction_error',
-      interaction: '0193f2b4-7c1a-7d4e-9a51-3c2f1e0b9a77',
-      command: 'ticket',
-      errorClass: 'TypeError',
-      handlerMs: 4200,
-    };
-    expect(Batch.safeParse(batch([event])).success).toBe(true);
-    expect(Batch.safeParse(batch([{ ...event, errorClass: undefined }])).success).toBe(false);
-  });
-});

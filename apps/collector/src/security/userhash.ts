@@ -13,16 +13,11 @@ export function hmacUser(secret: Buffer, userId: string): Buffer {
 }
 
 /** Hash for the salt period containing `at`, or `undefined` if that period's salt is gone (destroyed or never made). */
-export async function hashUserId(
-  store: Store,
-  appId: string,
-  userId: string,
-  at: Date = new Date(),
-): Promise<{ period: string; bytes: Buffer } | undefined> {
+export async function hashUserId(store: Store, appId: string, userId: string, at: Date): Promise<Buffer | undefined> {
   const saltPeriod = (await store.apps.get(appId))?.saltPeriod ?? 'month';
   const period = periodLabel(saltPeriod, at);
   // Salts are created lazily; make sure the *current* period has one (never create salts for past periods).
   if (period === periodLabel(saltPeriod, new Date())) await ensureSalt(store, appId, period);
   const secret = await store.salts.secret(appId, period);
-  return secret ? { period, bytes: hmacUser(secret, userId) } : undefined;
+  return secret ? hmacUser(secret, userId) : undefined;
 }
