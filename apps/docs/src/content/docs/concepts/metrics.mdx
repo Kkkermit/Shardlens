@@ -16,11 +16,11 @@ follow. **From** names the [wire event types](../data-collected/) each metric is
 - **Histograms** use 40 fixed buckets on a logarithmic scale from 1 ms to 60 s, so percentiles can be merged across
   shards and time ranges. A percentile is reported as the upper edge of the bucket it falls in: up to a third above
   the true value, never below it. Anything slower than 60 s lands in the last bucket and reads as about 80 s.
-- **Gauges** are samples, kept for 30 days. Process gauges come from every shard and process every 30 seconds, or as
-  often as the SDK's `gaugeIntervalMs` option says (a longer interval stores less, and shard pings still go at least
-  once a minute): totals (`shard.guilds`, `memory.*`, `cache.*`) are added up across them, and latencies
-  (`shard.ping_ms`, `eventloop.p99_ms`) are averaged, with the worst kept as the maximum. The `app.*` and
-  `identify.remaining` gauges come from the process that runs shard 0, every 30 minutes.
+- **Gauges** are samples, kept for 30 days. Process gauges come from every shard and process every 30 seconds (every
+  minute with the `mongodb` option), or as often as the SDK's `gaugeIntervalMs` option says (a longer interval stores
+  less, and shard pings still go at least once a minute): totals (`shard.guilds`, `memory.*`, `cache.*`) are added up
+  across them, and latencies (`shard.ping_ms`, `eventloop.p99_ms`) are averaged, with the worst kept as the maximum. The
+  `app.*` and `identify.remaining` gauges come from the process that runs shard 0, every 30 minutes.
 
 <MetricsTable />
 

@@ -32,8 +32,8 @@ import { Aside } from '@astrojs/starlight/components';
 ```
 
 The collector is the same program in every setup. On [your bot's MongoDB](../../self-hosting/mongodb/) it runs inside
-each bot process and the SDK hands it batches in process, with no network in between; on a server it runs in Docker
-and the SDK sends batches over HTTPS. Everything above the store (validation, sign-in, the HTTP API, jobs, the
+each bot process and the SDK hands it batches in process, with no network in between (and no HTTP server, but in the
+process that serves the dashboard); on a server it runs in Docker and the SDK sends batches over HTTPS. Everything above the store (validation, sign-in, the HTTP API, jobs, the
 dashboard) is shared, and both stores answer every query the same way: the test suites run against both.
 
 ## In your bot
@@ -41,15 +41,15 @@ dashboard) is shared, and both stores answer every query the same way: the test 
 The SDK listens to public discord.js events and REST hooks. A listener copies the fields it needs into a plain object
 and pushes it onto a bounded queue: no I/O and no waiting on the hot path. The user ID is hashed as the event is
 recorded, with the salt of the period the event falls in (HMAC-SHA-256), so in privacy mode a raw ID never waits in the
-queue or leaves the process. Every 5 seconds (or sooner when the queue fills) the SDK:
+queue or leaves the process. Every 5 seconds (10 with the `mongodb` option), or sooner when the queue fills, the SDK:
 
 1. Packs up to 500 events into a batch, gzips it with `CompressionStream` and sends it with the ingest key (to the
    collector in the same process, on MongoDB).
 2. Keeps the batch on failure and retries with jittered backoff (1 to 60 seconds).
 
-Some data is counted up before it is queued, because each event is rows in the collector's database. REST calls go as
-one window a minute (calls, retries and latency by method, route and status), stamped within the minute they were made,
-which is as fine as any chart reads them; `flush()` and `shutdown()` send the minute's calls so far. The SDK's own
+Some data is counted up before it is queued, because each event becomes rows in the collector's database. REST calls go
+as one window a minute (calls, retries and latency by method, route and status), stamped within the minute they were
+made, which is as fine as any chart reads them; `flush()` and `shutdown()` send the minute's calls so far. The SDK's own
 health goes with the first batch, then once a minute, and sooner when a new kind of problem appears (a drop, a failed
 send, an internal error). [Exporters](../../self-hosting/exporter-only/) still see REST calls at every flush.
 
@@ -80,11 +80,12 @@ and interactions and server changes last. Every drop is counted and reported in 
 
 On PostgreSQL, raw events go into daily partitions that are dropped whole when they expire; on MongoDB, into one
 collection per kind of event, prefixed `shardlens_`, deleted by the daily job. Either way they are kept 35 days by
-default (7 to 90 in Settings). Charts read from rollups, all in UTC buckets. Every minute the job leader recomputes the last few minutes,
-and the minutes late events landed in, then the hours they belong to, writing only the counts that changed. Today's
-daily counts are carried up every 15 minutes, and at the first run after midnight, since only ranges longer than 13
-months and the weekly server cohorts read them; a day a run leaves behind is recorded in the database, so a later run
-catches it up even after a restart:
+default (7 to 90, [in Settings, the collector's environment or the bot's
+code](../../getting-started/configuration/#how-long-single-events-are-kept)). Charts read from rollups, all in UTC
+buckets. Every minute the job leader recomputes the last few minutes, and the minutes late events landed in, then the
+hours they belong to, writing only the counts that changed. Today's daily counts are carried up every 15 minutes, and
+at the first run after midnight, since only ranges longer than 13 months and the weekly server cohorts read them; a day
+a run leaves behind is recorded in the database, so a later run catches it up even after a restart:
 
 | What                           | Source        | Kept      | Freshness      |
 | ------------------------------ | ------------- | --------- | -------------- |

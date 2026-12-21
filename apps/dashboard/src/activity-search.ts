@@ -1,3 +1,4 @@
+import { MAX_COMMAND_NAME } from './commands';
 import { isSnowflake } from './forms';
 
 /** The activity log's outcome filter: `failed` is every outcome but `ok`. */
@@ -17,7 +18,7 @@ export interface ActivitySearch {
 export function parseActivitySearch(raw: Record<string, unknown>): ActivitySearch {
   const out: ActivitySearch = {};
   const command = typeof raw.command === 'string' ? raw.command.trim() : '';
-  if (command !== '' && command.length <= 32) out.command = command;
+  if (command !== '' && command.length <= MAX_COMMAND_NAME) out.command = command;
   const guild = typeof raw.guild === 'string' ? raw.guild.trim() : '';
   if (isSnowflake(guild)) out.guild = guild;
   const outcome = OUTCOME_FILTERS.find((o) => o === raw.outcome);

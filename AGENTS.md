@@ -57,7 +57,9 @@ Shardlens works and why. Add an ADR when you change one of those decisions.
   `./embedded` export (PGlite, ADR 0012); optional ClickHouse analytics store (`storage/clickhouse.ts`); the
   dashboard pages are optional (`SHARDLENS_DASHBOARD=off`) and activity keys read the audit log for other dashboards
   (ADR 0020). Every read and write goes through the `Store` interface (`storage/store.ts`, ADR 0021): the SQL is in
-  `storage/postgres/`, the MongoDB engine in `storage/mongodb/` (ADR 0022), and `./mongodb` runs it inside a bot
+  `storage/postgres/`, the MongoDB engine in `storage/mongodb/` (ADR 0022), and `./mongodb` runs it inside a bot.
+  `bootstrap.ts` starts every collector; the SDK's three routes are in `sdk-api/`, which also answers the SDK without
+  Fastify in a bot process that serves no dashboard (ADR 0025)
 - `apps/dashboard`: React dashboard served by the collector (Playwright + axe e2e in `e2e/`)
 - `apps/docs`: Starlight docs site; code samples in `snippets/` are type-checked; data, metrics, options, SDK and HTTP API pages are generated;
   `prompts/install.md` is the prompt people paste into a coding agent (served at `/install.md`, its samples are

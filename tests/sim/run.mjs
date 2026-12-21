@@ -124,7 +124,7 @@ try {
 
 console.log(`\nShardlens simulated installs: ${passed ? 'passed' : 'FAILED'} in ${elapsed(started)}`);
 for (const { bot, failures, summary, time } of results) {
-  console.log(`  ${bot.padEnd(10)} ${failures.length ? 'FAIL' : 'pass'}  ${summary ?? ''} (${time})`);
+  console.log(`  ${bot.padEnd(13)} ${failures.length ? 'FAIL' : 'pass'}  ${summary ?? ''} (${time})`);
   for (const failure of failures) console.log(`      ${failure}`);
 }
 if (!passed) console.log(`Logs: ${logs}`);

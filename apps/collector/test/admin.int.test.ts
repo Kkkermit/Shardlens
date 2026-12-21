@@ -6,6 +6,7 @@ import type { Db } from '../src/db.js';
 import type { Config } from '../src/env.js';
 import { runAlerts } from '../src/jobs/alerts.js';
 import { runReports } from '../src/jobs/reports.js';
+import { LiveHub } from '../src/live.js';
 import { ALERT_METRICS } from '../src/routes/admin.js';
 import { KeyStore, seedKey } from '../src/security/auth.js';
 import { auditCipher } from '../src/security/crypto.js';
@@ -388,7 +389,7 @@ describe('raw retention set by the configuration', () => {
     const backing = await (onPostgres ? postgresStore : mongoStore)();
     /** Starts a collector with these settings, reads its settings as the owner, and stops it. */
     const start = async (overrides: Partial<Config>) => {
-      const collector = await startCollector({ ...h.config, ...overrides }, backing.store, [], { listen: false });
+      const collector = await startCollector({ ...h.config, ...overrides }, backing.store, []);
       try {
         const session = await testSession(backing.store, 'discord', ADMIN);
         const settings = await collector.server.inject({
@@ -1076,6 +1077,14 @@ describe('every route needs the right credentials', () => {
       ['DELETE', '/v1/keys/1'],
       ['GET', '/v1/alerts'],
       ['POST', '/v1/alerts', {}],
+      ['PATCH', '/v1/alerts/1', { enabled: false }],
+      ['DELETE', '/v1/alerts/1'],
+      ['POST', '/v1/alerts/1/test', {}],
+      ['GET', '/v1/reports'],
+      ['POST', '/v1/reports', {}],
+      ['PATCH', '/v1/reports/1', { enabled: false }],
+      ['DELETE', '/v1/reports/1'],
+      ['POST', '/v1/reports/1/send', {}],
       ['GET', '/v1/audit/log'],
       ['GET', '/v1/audit/top-users'],
       ['GET', '/v1/audit/export.csv'],
@@ -1125,5 +1134,29 @@ describe('reliability, premium and badge queries', () => {
     expect(res.headers['content-type']).toContain('image/svg+xml');
     expect(res.headers['cache-control']).toBe('public, max-age=600');
     expect(res.body).toContain('servers');
+  });
+});
+
+describe('audit mode turned off', () => {
+  it('stores who ran what in no process once audit mode is off, not even one that read the settings before', async () => {
+    // Another process of the bot on the same database, which keeps what it reads of the app's settings for a while.
+    const other = await buildServer({
+      config: h.config,
+      store: h.store,
+      keys: new KeyStore(h.store),
+      live: new LiveHub(h.store.live.channel()),
+    });
+    try {
+      await h.app.inject({ method: 'PUT', url: '/v1/settings', ...asAdmin(), payload: { mode: 'audit' } });
+      const { hasher, period } = await sdkHasher(h.app);
+      const user = (await hasher.hash(USER, period))!;
+      const batch = () => ingest(other, envelope([interaction(user, { actor: { userId: USER } })], { mode: 'audit' }));
+      expect((await batch()).statusCode).toBe(202);
+      await h.app.inject({ method: 'PUT', url: '/v1/settings', ...asAdmin(), payload: { mode: 'privacy' } });
+      const res = await batch();
+      expect(res.json()).toEqual({ error: 'audit_mode_disabled' });
+    } finally {
+      await other.close();
+    }
   });
 });

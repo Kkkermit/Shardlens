@@ -19,6 +19,7 @@ import { discordEventRoutes } from './routes/discord-events.js';
 import { ingestRoutes } from './routes/ingest.js';
 import { privacyRoutes } from './routes/privacy.js';
 import { reportRoutes } from './routes/reports.js';
+import { BODY_LIMIT } from './sdk-api/answer.js';
 import type { KeyStore } from './security/auth.js';
 import type { SignInLinks } from './security/sign-in-links.js';
 import type { ClickHouseStore } from './storage/clickhouse.js';
@@ -119,7 +120,7 @@ export async function buildServer(deps: Deps): Promise<FastifyInstance> {
     },
     logController: new LogController({ disableRequestLogging: !verbose }),
     trustProxy: proxyTrust(deps.config.trustProxy),
-    bodyLimit: 256 * 1024,
+    bodyLimit: BODY_LIMIT,
     requestTimeout: REQUEST_TIMEOUT_MS,
   });
 

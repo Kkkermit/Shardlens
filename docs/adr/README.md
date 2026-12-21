@@ -30,6 +30,7 @@ one rather than editing history.
 | [0022](0022-mongodb-storage-engine.md)                  | Store everything in the bot's own MongoDB, as a second storage engine | Accepted |
 | [0023](0023-rest-calls-and-sdk-health-once-a-minute.md) | Send REST calls and SDK health to the collector once a minute         | Accepted |
 | [0024](0024-day-rollups-every-15-minutes.md)            | Carry today's figures up to the day rollups every 15 minutes          | Accepted |
+| [0025](0025-in-bot-collector-without-http.md)           | Run the in-bot collector without HTTP unless it serves the dashboard  | Accepted |
 
 Early records mention "the spec" and milestones M0 to M4: the private build specification Shardlens was first written
 from. It is not part of this repository; these records and the docs site are the public account.

@@ -43,6 +43,9 @@ one database only, pass it too: `mongodb: { uri: process.env.MONGODB_URI, databa
 dashboard), beside your bot's own, and closes one that has been idle for a minute; `maxPoolSize` and `maxIdleTimeMS`
 in the connection string set other limits.
 
+Each process of the bot takes about 20 MB more memory with Shardlens (14 MB of it JavaScript heap, half of that the
+MongoDB driver), and the one that serves the dashboard about 30 MB, as it also runs the web server.
+
 ### Sharded bots
 
 Each process of the bot (`ShardingManager`, clusters, discord-hybrid-sharding) runs `createShardlens` as it does

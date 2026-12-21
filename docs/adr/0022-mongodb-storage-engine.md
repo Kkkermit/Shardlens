@@ -31,8 +31,9 @@ dashboard, `@shardlens/client` and the OpenAPI document are shared, so the secon
 
 - **In the bot, nothing else to run.** `createShardlens(client, { mongodb: process.env.MONGODB_URI })`. Once the bot
   knows its application ID, the SDK loads `@shardlens/collector/mongodb` (an optional peer) and hands it its batches
-  in process, through the SDK's `fetch` hook answered by Fastify's `inject`, so batching, retries, the spool and
-  validation are the same code paths as with a collector. No keys, no ports, no Docker. Every process of a sharded
+  in process, through the SDK's `fetch` hook answered by Fastify's `inject` (or, since
+  [0025](0025-in-bot-collector-without-http.md), without Fastify in a process that serves no dashboard), so batching,
+  retries, the spool and validation are the same code paths as with a collector. No keys, no ports, no Docker. Every process of a sharded
   bot writes to the same database and shares one set of keys, generated once per app; background jobs run in one of
   them at a time, on a lease in MongoDB. The dashboard can be served from the bot (`dashboard: { port }`); the first
   process to take the port serves it.

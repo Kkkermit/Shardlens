@@ -927,6 +927,27 @@ describe('MongoStore', () => {
       expect((await rollup('1d', { metric: 'custom.beside_overflow' }))[0]?.count).toBe(1);
     });
 
+    it("keeps a REST call's latency without its empty buckets at the end, and rolls it up whole", async () => {
+      const ts = Date.now() - 20_000;
+      const latency = Array.from({ length: 40 }, (_, b) => (b === 16 ? 3 : b === 18 ? 1 : 0));
+      await write([
+        {
+          id: uuidv7(ts),
+          ts,
+          type: 'rest_window',
+          windowMs: 60_000,
+          rows: [{ method: 'GET', route: '/channels/:id', status: 200, count: 4, retries: 0, latency }],
+          invalid: { count401: 0, count403: 0, count429: 0, shared429: 0 },
+        },
+      ]);
+      const [stored] = await m.c.restCalls.find({ appId: APP, route: '/channels/:id' }).toArray();
+      expect(stored?.hist).toEqual(latency.slice(0, 19));
+      await store.jobs.runRollups();
+      const [rest] = await rollup('1m', { metric: 'rest.calls', 'dims.route': '/channels/:id' });
+      expect(rest?.hist).toEqual(latency.slice(0, 19));
+      expect(rest?.count).toBe(4);
+    });
+
     it('skips a metric whose figures overflow, and still rolls up every other metric', async () => {
       const ts = new Date(Date.now() - 20_000);
       for (let i = 0; i < 2; i++) {
@@ -1340,6 +1361,23 @@ describe('MongoStore', () => {
       );
       expect(small.sort()).toEqual(['insert', 'insert', 'insert', 'insert', 'insert', 'update', 'update', 'update']);
       expect(large).toHaveLength(small.length);
+    });
+
+    it("writes a user's unique-user documents once a day, and again once the user is erased", async () => {
+      const batch = () => [user(1), user(2)].map((u, index) => ({ index, event: Event.parse(interaction(u)) }));
+      const issued = await commands(async (s) => {
+        await s.ingest.write(context(), batch());
+        await s.ingest.write(context(), batch());
+        await s.privacy.eraseHashes(APP, [Buffer.from(user(1).split(':')[2]!, 'hex')]);
+        await s.ingest.write(context(), batch());
+      });
+      const uniqueWrites = issued
+        .filter((e) => e.commandName === 'update' && e.command.update === m.c.uniques.collectionName)
+        .map((e) => (e.command.updates as unknown[]).length);
+      // Everyone, the command and the server, for each of the two users.
+      expect(uniqueWrites).toEqual([6, 6]);
+      const hash = new Binary(Buffer.from(user(1).split(':')[2]!, 'hex'));
+      expect(await m.c.uniques.countDocuments({ '_id.userHash': hash })).toBe(3);
     });
 
     it('runs a minute of rollups in a few dozen commands', async () => {

@@ -1,25 +1,14 @@
 import { Snowflake } from '@shardlens/schema';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { KIND_NAME, OUTCOME_NAME, parseUserHash } from '../ingest/codes.js';
+import { KIND_NAME, OUTCOME_NAME } from '../ingest/codes.js';
+import { appMode, decryptOrNull, EraseBody, type Eraser, erase, logAccess, type Viewer } from '../sdk-api/erase.js';
 import { bearerToken } from '../security/auth.js';
 import { auditCipher } from '../security/crypto.js';
 import { csvRow } from '../security/csv.js';
-import { hmacUser } from '../security/userhash.js';
 import type { Deps } from '../server.js';
-import type { Store } from '../storage/store.js';
 import { hasCsrfHeader } from './auth.js';
 import { requireAdmin } from './guard.js';
-
-export const EraseBody = z
-  .object({
-    userHashes: z
-      .array(z.string().regex(/^h1:[0-9A-Za-z-]+:[0-9a-f]{32}$/))
-      .max(8)
-      .default([]),
-    userId: Snowflake.optional(),
-  })
-  .strict();
 
 /** Query parameters of the activity log and its export. Strict, so a misspelt filter is refused, not ignored. */
 export const AuditLogFilters = z
@@ -39,73 +28,6 @@ export const AuditLogFilters = z
   })
   .strict();
 
-/** `null` for a value this key can't read (written under another audit key). */
-function decryptOrNull(cipher: ReturnType<typeof auditCipher> | undefined, blob: Buffer | null): string | null {
-  if (!blob || !cipher) return null;
-  try {
-    return cipher.decrypt(blob);
-  } catch {
-    return null;
-  }
-}
-
-async function appMode(store: Store, appId: string): Promise<string | undefined> {
-  return (await store.apps.get(appId))?.mode;
-}
-
-/** Who is reading audit data: a person signed in with Discord, or a backend holding an activity key. */
-interface Viewer {
-  userId: string | null;
-  keyId?: string | null;
-}
-
-async function logAccess(store: Store, appId: string, viewer: Viewer, action: string, details: object) {
-  await store.privacy.logAccess({
-    appId,
-    viewerUserId: viewer.userId ?? '0',
-    viewerKeyId: viewer.keyId ?? null,
-    action,
-    details,
-  });
-}
-
-/**
- * Deletes everything stored for a user: raw rows by hash (current and previous salt period), unique-user rows, and in
- * audit mode the encrypted activity log and install records. Aggregate counts already rolled up stay (they are
- * anonymous). Returns the number of rows removed.
- */
-async function eraseUser(
-  deps: Deps,
-  appId: string,
-  input: { hashes: Buffer[]; userId?: string | undefined },
-): Promise<number> {
-  const { store } = deps;
-  const hashes = [...input.hashes];
-  if (input.userId) {
-    // Hash the ID with every live salt, so an exact-ID erase covers all periods still linkable.
-    for (const secret of await store.salts.liveSecrets(appId)) hashes.push(hmacUser(secret, input.userId));
-  }
-  let erased = 0;
-  if (hashes.length > 0) {
-    erased += await store.privacy.eraseHashes(appId, hashes);
-    // The ClickHouse and sink copies too. If one fails the request fails, so the caller retries (deletes are
-    // idempotent). Copies aren't added to `erased`, which counts the collector's own rows.
-    await deps.analytics?.erase(appId, hashes);
-    await deps.sink?.erase(appId, hashes);
-  }
-  if (input.userId && deps.config.auditKey) {
-    const cipher = auditCipher(deps.config.auditKey);
-    erased += await store.privacy.eraseActivity(appId, cipher.lookupHash(input.userId));
-    for (const w of await store.privacy.installers(appId)) {
-      if (decryptOrNull(cipher, w.actor) === input.userId) {
-        await store.privacy.forgetInstaller(w.id, w.ts);
-        erased++;
-      }
-    }
-  }
-  return erased;
-}
-
 export async function privacyRoutes(app: FastifyInstance, deps: Deps): Promise<void> {
   const cipher = deps.config.auditKey ? auditCipher(deps.config.auditKey) : undefined;
   const decrypt = (blob: Buffer | null) => decryptOrNull(cipher, blob);
@@ -113,29 +35,16 @@ export async function privacyRoutes(app: FastifyInstance, deps: Deps): Promise<v
   app.post('/v1/privacy/erase', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req, reply) => {
     const body = EraseBody.parse(req.body ?? {});
     const key = await deps.keys.verify(bearerToken(req), 'ingest');
-    let appId: string;
-    let viewer: string | null = null;
+    let by: Eraser;
     if (key) {
-      appId = key.appId;
-      // From the SDK, a raw ID is accepted only in audit mode (it is already stored, encrypted, there).
-      if (body.userId && (await appMode(deps.store, appId)) !== 'audit') {
-        return reply.code(400).send({ error: 'raw_id_only_in_audit_mode' });
-      }
+      by = { appId: key.appId, via: 'sdk' };
     } else {
       const admin = await requireAdmin(deps, req, reply, { mutate: true });
       if (!admin) return;
-      appId = admin.appId;
-      viewer = admin.userId;
+      by = { appId: admin.appId, via: 'dashboard', userId: admin.userId };
     }
-    const hashes = body.userHashes.map((h) => parseUserHash(h)?.bytes).filter((b): b is Buffer => b !== undefined);
-    if (hashes.length === 0 && !body.userId) return reply.code(400).send({ error: 'nothing_to_erase' });
-    const erased = await eraseUser(deps, appId, { hashes, userId: body.userId });
-    await logAccess(deps.store, appId, { userId: viewer }, 'erase', {
-      via: key ? 'sdk' : 'dashboard',
-      erased,
-      byId: Boolean(body.userId),
-    });
-    return { erased };
+    const answer = await erase(deps, body, by);
+    return reply.code(answer.status).send(answer.body);
   });
 
   const auditOn = async (appId: string, reply: FastifyReply): Promise<boolean> => {

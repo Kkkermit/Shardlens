@@ -40,7 +40,8 @@ export interface MongoDBOptions {
   /**
    * Days single events (commands, REST calls, custom events, …) are kept, 7 to 90, instead of the dashboard's Settings
    * (default 35). Fewer days take less space and fewer deletes. Charts by hour and day are kept regardless; command and
-   * server details, funnels and retention cohorts reach back only as far as single events do.
+   * server details, funnels and retention cohorts reach back only as far as single events do. Any other value is
+   * ignored with a warning.
    */
   rawRetentionDays?: number | undefined;
   /** 32 random bytes, base64, to allow audit mode (`mode: 'audit'`). Kept out of MongoDB: set it from your environment. */

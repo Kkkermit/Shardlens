@@ -143,6 +143,24 @@ describe('the mongodb option', () => {
     await collector.close();
   });
 
+  it("gives up waiting for the collector to close after the time it is given, as when MongoDB doesn't answer", async () => {
+    const client = botClient();
+    client.application = { id: APP_ID };
+    const fake = fakeModule();
+    const module: CollectorModule = {
+      startMongoCollector: async (options) => ({
+        ...(await fake.module.startMongoCollector(options)),
+        // A MongoDB server that stopped answering keeps a driver's close waiting for a minute or more.
+        close: () => new Promise<void>(() => undefined),
+      }),
+    };
+    const collector = new MongoDBCollector(asClient(client), settings, undefined, quiet, async () => module);
+    await collector.fetch('http://localhost/v1/config');
+    const started = performance.now();
+    await collector.close(50);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('says to install the collector when it is missing', async () => {
     const client = botClient();
     client.application = { id: APP_ID };
@@ -190,5 +208,25 @@ describe('the mongodb option', () => {
       expect(warn).toHaveBeenCalledOnce();
       void lens.shutdown({ timeoutMs: 0 });
     }
+  });
+
+  it('ignores a raw retention the collector would refuse to start with, instead of recording nothing', () => {
+    // Read from an environment variable, it is a string, or NaN when the variable isn't set.
+    for (const rawRetentionDays of ['30', Number.NaN, 7.5, 120]) {
+      const warn = vi.fn();
+      const lens = createShardlens(new Client({ intents: [GatewayIntentBits.Guilds] }), {
+        mongodb: { ...settings, rawRetentionDays },
+        logger: { warn },
+      } as never);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('rawRetentionDays must be a whole number'));
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('nothing is recorded'));
+      void lens.shutdown({ timeoutMs: 0 });
+    }
+    const warn = vi.fn();
+    void createShardlens(new Client({ intents: [GatewayIntentBits.Guilds] }), {
+      mongodb: { ...settings, rawRetentionDays: 14 },
+      logger: { warn },
+    }).shutdown({ timeoutMs: 0 });
+    expect(warn).not.toHaveBeenCalled();
   });
 });

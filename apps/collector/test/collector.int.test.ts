@@ -7,7 +7,7 @@ import { bucketOf, uuidv7 } from '@shardlens/core';
 import { Event } from '@shardlens/schema';
 import { Binary, UUID } from 'mongodb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { signInProblems } from '../src/app.js';
+import { signInProblems } from '../src/bootstrap.js';
 import { createPool, migrate } from '../src/db.js';
 import { runSalts } from '../src/jobs/scheduler.js';
 import { allowedUser } from '../src/routes/auth.js';
