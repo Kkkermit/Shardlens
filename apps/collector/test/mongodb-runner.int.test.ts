@@ -147,6 +147,51 @@ describe('the MongoDB runner', () => {
     expect(readyz.status).toBe(200);
   });
 
+  it('stores what its own SDK sends while it serves the dashboard', async () => {
+    const port = 20_000 + Math.floor(Math.random() * 1_000);
+    const collector = await start({ dashboard: { port } });
+    expect(collector.dashboardUrl).toBe(`http://localhost:${port}`);
+    const client = new ShardlensClient({
+      endpoint: 'http://localhost',
+      apiKey: 'slk_ingest_in_process',
+      fetch: collector.fetch,
+      sdk: { name: '@shardlens/e2e', version: '0.0.0' },
+      flushIntervalMs: 60_000,
+      source: () => ({ shards: [0], instance: 'mongo:dashboard' }),
+      logger: { warn: () => undefined },
+    });
+    for (let i = 0; i < 50 && !client.ready; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(client.ready).toBe(true);
+    client.enqueueWithUser('600000000000000009', Date.now(), 3, (user) => ({
+      id: uuidv7(),
+      ts: Date.now(),
+      type: 'interaction',
+      kind: 'chat_input',
+      command: 'served',
+      options: [],
+      locale: 'en-GB',
+      user,
+      premium: false,
+      outcome: 'ok',
+      ackMs: 80,
+    }));
+    await new Promise((r) => setTimeout(r, 50));
+    await client.flush();
+    await client.shutdown({ timeoutMs: 2_000 });
+    expect(client.stats()).toMatchObject({ queueDepth: 0, failedFlushes: 0 });
+    const { c } = (backing.store as MongoStore).mongo;
+    expect(await c.interactions.countDocuments({ appId: APP_ID, command: 'served' })).toBe(1);
+
+    // The same process answers the dashboard and the API `@shardlens/client` reads, on its port.
+    expect((await fetch(`http://localhost:${port}/`)).status).toBe(200);
+    const meta = await fetch(`http://localhost:${port}/v1/meta`, {
+      headers: { authorization: `Bearer ${collector.readKey}` },
+    });
+    expect(meta.status).toBe(200);
+    // Its own fetch reaches the whole API, as before: it goes through the server.
+    expect((await collector.fetch('http://localhost/readyz')).status).toBe(200);
+  });
+
   it('finds the app by itself when only one has used the database', async () => {
     const collector = await start({ appId: undefined });
     expect(collector.appId).toBe(APP_ID);

@@ -32,8 +32,8 @@ import { Aside } from '@astrojs/starlight/components';
 ```
 
 The collector is the same program in every setup. On [your bot's MongoDB](../../self-hosting/mongodb/) it runs inside
-each bot process and the SDK hands it batches in process, with no network in between; on a server it runs in Docker
-and the SDK sends batches over HTTPS. Everything above the store (validation, sign-in, the HTTP API, jobs, the
+each bot process and the SDK hands it batches in process, with no network in between (and no HTTP server, but in the
+process that serves the dashboard); on a server it runs in Docker and the SDK sends batches over HTTPS. Everything above the store (validation, sign-in, the HTTP API, jobs, the
 dashboard) is shared, and both stores answer every query the same way: the test suites run against both.
 
 ## In your bot

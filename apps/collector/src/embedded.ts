@@ -203,7 +203,7 @@ export async function startEmbeddedCollector(options: EmbeddedCollectorOptions):
       sink: options.sink,
     };
     const collector = await startCollector(config, new PostgresStore(db), migrationsApplied);
-    const listening = new URL(collector.address ?? `http://${host}:${port}`);
+    const listening = new URL(collector.address);
     // The SDK talks to the loopback address even when the dashboard listens more widely.
     const url = `http://127.0.0.1:${listening.port}`;
     let closed: Promise<void> | undefined;

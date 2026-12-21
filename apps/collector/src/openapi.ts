@@ -3,8 +3,9 @@ import { batchJsonSchema, ConfigResponse, ErrorResponse, IngestAccepted } from '
 import { z } from 'zod';
 import { QuerySpec } from './query/spec.js';
 import { AlertBody, KeyLabel, SettingsPatch } from './routes/admin.js';
-import { AuditLogFilters, EraseBody } from './routes/privacy.js';
+import { AuditLogFilters } from './routes/privacy.js';
 import { ReportBody } from './routes/reports.js';
+import { EraseBody } from './sdk-api/erase.js';
 
 const json = (schema: z.ZodType) =>
   z.toJSONSchema(schema, { io: 'input', target: 'openapi-3.0', unrepresentable: 'any' });

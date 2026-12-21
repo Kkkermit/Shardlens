@@ -5,13 +5,17 @@
  * the dashboard. Every process of a sharded bot can run one against the same database: they share keys, and
  * background jobs run in one of them at a time.
  */
-import { startCollector } from './app.js';
+import { createServer } from 'node:net';
+import { prepareCollector } from './bootstrap.js';
 import { type Config, RawRetentionDays } from './env.js';
 import { inProcessFetch } from './in-process-fetch.js';
+import { jsonLog } from './log.js';
+import { sdkFetch } from './sdk-api/fetch.js';
 import { SignInLinks } from './security/sign-in-links.js';
 import { MONGODB_URL, openMongo } from './storage/mongodb/connect.js';
 import { appSecrets, onlyApp, seedGeneratedKeys } from './storage/mongodb/secrets.js';
 import { MongoStore } from './storage/mongodb/store.js';
+import type { Store } from './storage/store.js';
 
 export interface MongoCollectorOptions {
   /**
@@ -76,8 +80,9 @@ export interface MongoCollector {
   /** The app whose events this collector stores. */
   readonly appId: string;
   /**
-   * Answers the collector's HTTP API in this process, signed in as the app's ingest key: what the SDK sends its
-   * events through (`createShardlens` does this for you).
+   * Answers the collector's API in this process, signed in as the app's ingest key: what the SDK sends its events
+   * through (`createShardlens` does this for you). Without the dashboard it answers only what the SDK asks for:
+   * `GET /v1/config`, `POST /v1/ingest` and `POST /v1/privacy/erase`.
    */
   readonly fetch: typeof fetch;
   /** Where the dashboard listens, when this process serves it. */
@@ -129,6 +134,46 @@ function checkOptions(options: MongoCollectorOptions, envSettingsKey: string | u
 }
 
 /**
+ * Whether this process can listen on the port, asked before the HTTP server is loaded: in a sharded bot every process
+ * may ask for the dashboard's port, and those that find it taken never load the server.
+ */
+function portFree(port: number, host: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createServer();
+    // Any other error is the server's to report, when it listens.
+    probe.once('error', (error: NodeJS.ErrnoException) => resolve(error.code !== 'EADDRINUSE'));
+    probe.listen(port, host, () => probe.close(() => resolve(true)));
+  });
+}
+
+/** What this process runs: the collector with its HTTP server, or what the SDK needs without one. */
+interface Running {
+  fetch: typeof fetch;
+  /** Where the dashboard listens, when this process serves it. */
+  address: string | undefined;
+  stop(): Promise<void>;
+}
+
+/** The collector without an HTTP server: the SDK's routes, the background jobs and live updates (ADR 0025). */
+async function startWithoutServer(
+  config: Config,
+  store: Store,
+  ingestKey: string,
+  seedKeys: () => Promise<void>,
+): Promise<Running> {
+  const prepared = await prepareCollector(config, store, { seedKeys });
+  const log = jsonLog(config.logLevel);
+  try {
+    await prepared.start(log);
+  } catch (error) {
+    await prepared.stop();
+    throw error;
+  }
+  prepared.logStarted(log, []);
+  return { fetch: sdkFetch(prepared.deps, ingestKey, log), address: undefined, stop: prepared.stop };
+}
+
+/**
  * Starts the collector on your MongoDB in this process. Resolves once it can take events (and, with `dashboard`, once
  * the dashboard listens). The first start of an app creates its collections, indexes and keys.
  */
@@ -174,35 +219,40 @@ export async function startMongoCollector(options: MongoCollectorOptions): Promi
       logLevel: options.logLevel ?? 'warn',
     };
     const links = dashboard ? new SignInLinks() : undefined;
-    const start = (listen: boolean) =>
-      startCollector(config, store, [], {
-        listen,
-        signInLinks: listen ? links : undefined,
-        seedKeys: () => seedGeneratedKeys(store, appId, secrets),
-      });
-    let collector: Awaited<ReturnType<typeof startCollector>>;
-    try {
-      collector = await start(dashboard !== undefined);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
-      // Another process of this bot serves the dashboard already: this one stores its events and leaves it be.
-      collector = await start(false);
+    const seedKeys = () => seedGeneratedKeys(store, appId, secrets);
+    let served: Running | undefined;
+    // Another process of this bot may serve the dashboard already: this one then stores its events and leaves it be.
+    if (dashboard && (await portFree(port, host))) {
+      // Loaded only here, so a process that serves no dashboard loads neither Fastify nor the routes.
+      const { startCollector } = await import('./app.js');
+      try {
+        const collector = await startCollector(config, store, [], { signInLinks: links, seedKeys });
+        served = {
+          fetch: inProcessFetch(collector.server, secrets.ingestKey),
+          address: collector.address,
+          stop: collector.stop,
+        };
+      } catch (error) {
+        // Taken since it was found free.
+        if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+      }
     }
+    const running = served ?? (await startWithoutServer(config, store, secrets.ingestKey, seedKeys));
     const dashboardUrl =
-      collector.address === undefined
+      running.address === undefined
         ? undefined
-        : (dashboard?.publicUrl ?? `http://localhost:${new URL(collector.address).port}`);
+        : (dashboard?.publicUrl ?? `http://localhost:${new URL(running.address).port}`);
     let closed: Promise<void> | undefined;
     return {
       appId,
-      fetch: inProcessFetch(collector.server, secrets.ingestKey),
+      fetch: running.fetch,
       dashboardUrl,
       signInLink: () => (dashboardUrl && links ? links.issue(dashboardUrl) : undefined),
       readKey: secrets.readKey,
       activityKey: secrets.activityKey,
       close() {
         closed ??= (async () => {
-          await collector.stop();
+          await running.stop();
           await m.client.close();
         })();
         return closed;

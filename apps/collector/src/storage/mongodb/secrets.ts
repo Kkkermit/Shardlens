@@ -36,7 +36,7 @@ export async function appSecrets(c: Collections, appId: string): Promise<SecretD
 
 /**
  * Stores the hashes of the app's generated keys (once: later calls change nothing). Only once the store is prepared:
- * `startCollector`'s `seedKeys` calls it at that point.
+ * `prepareCollector`'s `seedKeys` calls it at that point.
  */
 export async function seedGeneratedKeys(store: Store, appId: string, secrets: SecretDoc): Promise<void> {
   for (const key of [secrets.ingestKey, secrets.readKey, secrets.activityKey]) {
