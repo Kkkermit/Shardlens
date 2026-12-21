@@ -19,7 +19,7 @@ import {
   summed,
   weightsBy,
 } from './real-sums.js';
-import { dim, HIST_ARRAY, HIST_SUMS, histQuantile } from './rollup-reads.js';
+import { dim, HIST_ARRAY, HIST_FROM_ZERO, HIST_SUMS, histQuantile } from './rollup-reads.js';
 import { currentPeriodStart } from './salt-period-start.js';
 
 /*
@@ -61,6 +61,7 @@ async function commands(m: Mongo, appId: string, spec: Spec<'commands'>, now: Da
           $facet: {
             cur: [
               { $match: { metric: 'interactions', bucket: { $gte: from } } },
+              HIST_FROM_ZERO,
               {
                 $group: {
                   _id: dim('command'),

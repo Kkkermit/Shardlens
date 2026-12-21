@@ -160,7 +160,9 @@ The free tier allows 512 MB of storage and 100 operations a second.
 - **Storage** is what fills, mostly with single events, which go after the days set in **Settings → Data retention**.
   A slash command takes about 360 bytes uncompressed (about 150 on disk), with its share of the unique-user counts and
   rollups on top. At the default 35 days that is room for roughly 30,000 commands a day; at 14 days, about 75,000.
-  Counts by hour and day stay small for years.
+- **Counts by hour** are kept 13 months, and grow with how many different commands, servers, languages and outcomes
+  an hour sees rather than with the number of commands. A bot running 1,000 commands a day over 8 commands and 15
+  servers keeps about 1,500 of them a day, some 560 KB with their indexes: about 220 MB once a year has passed.
 
 Past that, keep single events for fewer days, or move to a paid tier.
 

@@ -21,10 +21,10 @@ import { mongoAlerts } from './alerts.js';
 import { mongoApps } from './apps.js';
 import type { Mongo } from './connect.js';
 import { mongoDemo } from './demo.js';
-import { prepareIndexes } from './indexes.js';
 import { mongoIngest } from './ingest/write.js';
 import { mongoJobs } from './jobs.js';
 import { mongoKeys } from './keys.js';
+import { prepareLayout } from './layout.js';
 import { mongoLive } from './live.js';
 import { mongoPrivacy } from './privacy.js';
 import { mongoQuery } from './queries.js';
@@ -77,9 +77,12 @@ export class MongoStore implements Store {
     this.demo = mongoDemo(m);
   }
 
-  /** Nothing to make ahead of time but the indexes, which the database keeps once made (`indexes.ts`). */
+  /**
+   * Nothing to make ahead of time but the indexes, which the database keeps once made, and nothing to upgrade but what
+   * an older layout left (`layout.ts`).
+   */
   async prepare(): Promise<void> {
-    await Promise.all([prepareIndexes(this.mongo), this.mongo.clock.measure()]);
+    await Promise.all([prepareLayout(this.mongo), this.mongo.clock.measure()]);
   }
 
   now(): number {

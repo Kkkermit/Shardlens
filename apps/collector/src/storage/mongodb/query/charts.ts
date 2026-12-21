@@ -4,7 +4,15 @@ import type { HeatmapCell, QueryStorage, SeriesRow, TopRow } from '../../store.j
 import type { Mongo } from '../connect.js';
 import { byteOrder } from './pg-values.js';
 import { rollupSource } from './read-window.js';
-import { dimFilters, dimKey, HIST_RESUMS, HIST_SUMS, readsHistogram, statValue } from './rollup-reads.js';
+import {
+  dimFilters,
+  dimKey,
+  HIST_FROM_ZERO,
+  HIST_RESUMS,
+  HIST_SUMS,
+  readsHistogram,
+  statValue,
+} from './rollup-reads.js';
 import { clockText, truncWall, wallClock } from './zoned-buckets.js';
 
 /*
@@ -18,6 +26,9 @@ const DAY = 86_400_000;
 function matchRollups(appId: string, metric: string, from: Date, to: Date, filters: readonly Filter[]) {
   return { $match: { appId, metric, bucket: { $gte: from, $lt: to }, ...dimFilters(filters) } };
 }
+
+/** The stages that read a stat's histograms, before {@link rollupSums}. */
+const histograms = (stat: string): Document[] => (readsHistogram(stat) ? [HIST_FROM_ZERO] : []);
 
 /** Rollups added up: `count`, `sum` and, for a quantile, the histogram. */
 const rollupSums = (stat: string): Document => ({
@@ -42,6 +53,7 @@ async function series(m: Mongo, appId: string, spec: Spec<'series'>, metric: str
   const rows = await rollups
     .aggregate<{ t: string; key: string; value: number | null }>([
       matchRollups(appId, metric, from, new Date(spec.range.to), spec.filters),
+      ...histograms(spec.stat),
       {
         $group: {
           _id: { b: '$bucket', k: spec.groupBy ? dimKey(spec.groupBy) : { $literal: '' } },
@@ -72,6 +84,7 @@ async function top(m: Mongo, appId: string, spec: Spec<'top'>, metric: string, n
   return rollups
     .aggregate<TopRow>([
       matchRollups(appId, metric, from, new Date(spec.range.to), spec.filters),
+      ...histograms(spec.stat),
       { $group: { _id: dimKey(spec.groupBy), ...rollupSums(spec.stat) } },
       { $project: { _id: 0, key: '$_id', value: statValue(spec.stat), count: 1 } },
       // Descending puts `null` last, as `NULLS LAST` does. Ties, which PostgreSQL leaves in any order, go by key.

@@ -3,13 +3,15 @@ import { uuidv7 } from '@shardlens/core';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { seedKey } from '../src/security/auth.js';
-import { dimsKey, type RollupDoc, rollupId } from '../src/storage/mongodb/collections.js';
+import type { RollupDoc } from '../src/storage/mongodb/collections.js';
+import { rollupDoc } from '../src/storage/mongodb/rollups.js';
 import { wallTime } from '../src/storage/mongodb/zoned-time.js';
 import {
   APP_ID,
   envelope,
   type Harness,
   ingest,
+  layoutOne,
   mongoStore,
   postgresStore,
   query,
@@ -657,6 +659,7 @@ async function seed(h: Harness, batches: Batch[], deliveries: object[]) {
  * 35 days to 400 days ago, the unique counts of salt periods long gone, servers that joined months ago.
  */
 async function writeHistory() {
+  let written = 0;
   const rollup = async (
     grain: 'hour' | 'day',
     metric: string,
@@ -679,20 +682,17 @@ async function writeHistory() {
         figures.hist ?? null,
       ],
     );
-    const key = dimsKey(dims);
-    const doc: RollupDoc = {
-      _id: rollupId(APP_ID, metric, new Date(bucket), key),
-      appId: APP_ID,
-      metric,
-      bucket: new Date(bucket),
-      dims,
-      dimsKey: key,
+    const doc = rollupDoc(APP_ID, metric, new Date(bucket), dims, {
       count: figures.count,
       sum: figures.sum ?? 0,
-    };
-    if (figures.max !== undefined) doc.max = figures.max;
-    if (figures.hist) doc.hist = figures.hist;
-    await (grain === 'hour' ? mg.mongo.c.rollup1h : mg.mongo.c.rollup1d).insertOne(doc);
+      min: null,
+      max: figures.max ?? null,
+      hist: figures.hist ?? null,
+    });
+    // Every other one as layout 1 left it, unupgraded: reads take both layouts, even within one group.
+    await (grain === 'hour' ? mg.mongo.c.rollup1h : mg.mongo.c.rollup1d).insertOne(
+      written++ % 2 ? layoutOne(doc) : doc,
+    );
   };
   // Joins and leaves an hour at a time, around the clock changes older than ingest accepts, and in between.
   const older = (t: number) => t < ago(36 * DAY);
