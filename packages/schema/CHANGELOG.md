@@ -1,5 +1,24 @@
 # @shardlens/schema
 
+## 1.1.1
+
+### Patch Changes
+
+- af18886: Fewer database writes, whatever your bot does. REST calls are sent once a minute instead of at every flush (every
+  5 seconds by default): one window per minute, stamped within the minute its calls were made, so a bot calling 7 routes
+  writes 7 rows or documents a minute for them instead of about 84, and charts show the same numbers (they read REST
+  calls by the minute at the finest). `lens.flush()` and `shutdown()` still send the calls counted so far. SDK health
+  goes with the first batch, then once a minute, and at once when a new kind of problem appears (a drop, a failed send,
+  an internal error), instead of with every batch: one write a minute instead of twelve. Prometheus and OpenTelemetry
+  exporters still get REST calls at every flush.
+- af18886: `gaugeIntervalMs` sets how often process and gateway gauges are sent: memory, event-loop delay, cache sizes, and each
+  shard's ping and server count. The default stays 30 seconds, at which a process with one shard stores 7 rows or
+  documents a window, about 20,000 a day, kept 30 days; a longer interval stores less. With the `mongodb` option, where
+  every write lands in your own database, gauges default to once a minute and batches to every 10 seconds. It takes 10 seconds to an hour,
+  and a value that isn't a number gives the default. Above a minute, shard pings still go every 30 seconds, so the
+  dashboard and the "Shards not reporting" alert don't take a quiet shard for a down one. `disable: ['process']` still
+  turns gauges off.
+
 ## 1.1.0
 
 ### Minor Changes

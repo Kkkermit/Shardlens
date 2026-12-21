@@ -1,5 +1,105 @@
 # @shardlens/collector
 
+## 1.4.0
+
+### Minor Changes
+
+- af18886: Choose how many days single events (commands, REST calls, custom events, …) are kept from your code or the collector's
+  environment, instead of the dashboard's Settings. They are most of what Shardlens stores, so fewer days take less space
+  and, on MongoDB, fewer deletes:
+
+  ```ts
+  createShardlens(client, { mongodb: { uri: process.env.MONGODB_URI!, rawRetentionDays: 14 } });
+  ```
+
+  - `rawRetentionDays` (7 to 90) on the SDK's `mongodb` option, on `startMongoCollector` and on `startEmbeddedCollector`,
+    and `SHARDLENS_RAW_RETENTION_DAYS` for the collector image. Each process applies it as it starts and records the
+    change in the admin audit, as `SHARDLENS_MODE` does for the mode.
+  - A dashboard served by a collector given the number shows it in **Settings → General** but can't change it:
+    `GET /v1/settings` answers `rawRetentionDaysSetByEnvironment`, and `PUT /v1/settings` refuses another number with a
+    409 `raw_retention_set_by_environment`.
+
+  Charts by hour and day are kept regardless; command and server details, funnels and retention cohorts reach back only
+  as far as single events are kept.
+
+- ec2613d: On MongoDB, rollups (`shardlens_rollup_1m`, `_1h` and `_1d`) take half the room. Each keeps only the latency buckets
+  from its first count to its last, and no longer stores its dimensions a second time as text. A bot running 1,000
+  commands a day over 8 commands and 15 servers now adds about 550 KB of hourly rollups a day, indexes included, instead
+  of 1.2 MB: 13 months of them take about 215 MB of the Atlas free tier's 512 MB instead of 460 MB. Every chart and
+  percentile is unchanged.
+
+  The first start on this version upgrades the rollups already stored, 1,000 at a time, in one process of the bot while
+  the others start as usual. Charts read both layouts meanwhile, and an upgrade cut off partway is finished by the next
+  start, or within the hour. Update every process of the bot, and a collector image on the same database, together: an
+  older collector reads percentiles from upgraded rollups wrong, and if it runs the background jobs it leaves upgraded
+  minutes out of the hour and day it recomputes.
+
+### Patch Changes
+
+- af18886: Turning audit mode off stops every process from storing who ran what at once. Ingest now keeps an app's settings for
+  30 seconds, so a process other than the one whose dashboard made the change went on accepting audit batches, with
+  the people who ran each command, until its copy expired. Audit batches now check the mode in the database.
+- af18886: Today's daily totals are refreshed every 15 minutes instead of every minute, which saves most of their writes. Only
+  ranges that start more than 13 months back and the weekly server cohorts read daily totals; every other chart reads
+  minutes or hours and is still about a minute behind. On MongoDB the rollup job used to rewrite nearly every one of
+  today's day documents each minute: it now writes each about once every 15 minutes, and a minute's run sends three
+  fewer commands. On PostgreSQL it reads today's minute rows every 15 minutes instead of every minute. A day left
+  behind is recorded in the database (a new `rollup_days_behind` table on PostgreSQL, a `shardlens_rollup_days_behind`
+  collection on MongoDB) and caught up by the next refresh, even after a restart days later. Late events into earlier
+  days are still counted in their day at once.
+- af18886: The collector inside your bot (the `mongodb` option) loads no HTTP server unless it serves the dashboard, and uses less
+  memory: about 10 MB less per bot process (8 MB of it JavaScript heap), in every process of a sharded bot but the one
+  serving the dashboard. It answers the SDK with the same code and checks as before, without Fastify, the routes or the
+  OpenAPI document. A process given `dashboard` checks the port first, and leaves the server unloaded when another
+  process of the bot already serves it there.
+- af18886: A batch that arrives late, such as one sent again after an outage or replayed from the spool, sets a server's first
+  command time again. Server activity is written once a minute per server, and a run older than the last minute written
+  used to be skipped, so the first command time, and with it whether the server counts as activated within a day of
+  adding the bot, could come out later than it was.
+- af18886: Fewer database reads and writes for every batch the SDK sends:
+
+  - An app's settings and live salt periods are read once every 30 seconds instead of once per batch.
+  - A server's first and last command time is written once a minute it ran commands, instead of once per batch.
+  - On MongoDB, each process remembers the unique-user documents it stored today, so a user costs one write per scope a
+    day instead of one per command. At 6,000 commands a minute that was over 80% of the database's operations.
+  - Unique users are counted by what the dashboard shows (everyone, each command, each server). Counts by language and
+    install type were written for every run but never shown; they are no longer kept.
+  - On PostgreSQL, the unique-user job no longer rewrites counts that haven't changed.
+  - Unique users are recounted every 15 minutes instead of 5. Each recount reads every unique-user row of the salt
+    period, which grows all month.
+  - On MongoDB, a connection idle for a minute is closed (each holds about a megabyte on the server), unless the
+    connection string sets `maxIdleTimeMS`.
+  - When an API key was last used is written at most every 15 minutes instead of every minute.
+
+- af18886: Live tiles cost the database the same however many streams are open. Every open stream (each dashboard tab, or each
+  of up to 100 streams on a public demo) read the last five minutes of interactions every 10 seconds on its own; the
+  response time, shard and server tiles are now read once every 10 seconds per app and shared by all its streams.
+- af18886: Every process of a sharded bot can now start at once on a new MongoDB database. They used to store the same key
+  twice before the index that tells keys apart existed, and from then on every start failed while building that index,
+  so nothing was recorded. Indexes are now made before any key is stored, and a database left with copies of a key is
+  repaired at the next start.
+- af18886: The rollup job rewrites only what changed: far fewer database writes. Every minute it recomputes the last few minutes
+  of every chart, and it used to write every count back, changed or not, then recompute and write their hours and days
+  too. It now writes a count only when it moved, and recomputes an hour or day only when one of its minutes did. For a
+  bot running a command a second, that is about 90 rollup writes a minute instead of about 220, on MongoDB and
+  PostgreSQL alike, and a minute with nothing new writes nothing. On PostgreSQL, rows that didn't change are no longer
+  locked or rewritten, so the rollup tables stop growing dead rows for vacuum to clear.
+
+  On MongoDB, a minute in which the bot is quiet now costs the rollup job two reads instead of about twenty commands
+  and two writes, and one hour or day whose figures overflow no longer stops every other hour and day of that run from
+  being written.
+
+- af18886: Smaller rollups and REST call documents. On MongoDB, a latency histogram is stored without its empty buckets at the
+  end, in rollups and in each minute's REST calls: most latencies leave the top half of its 40 buckets empty, and that
+  half was most of a rollup document's size and a third of a REST call document's. On both databases, a REST
+  window's zero counts of invalid requests (401, 403, 429) no longer become rollup rows or documents for every minute,
+  hour and day; a status with no invalid requests in a period now has no row instead of a row of zero.
+- Updated dependencies [af18886]
+- Updated dependencies [af18886]
+- Updated dependencies [af18886]
+  - @shardlens/core@1.3.0
+  - @shardlens/schema@1.1.1
+
 ## 1.3.0
 
 ### Minor Changes
