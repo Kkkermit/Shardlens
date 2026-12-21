@@ -232,7 +232,10 @@ describe('options', () => {
           },
         ],
       });
-      (client.ws.shards as unknown as Map<number, unknown>).set(0, { id: 0, ping: 42 });
+      // Where each major keeps a shard's ping: `ws.shards` in discord.js 14, `pings` in 15.
+      const shards = (client.ws as unknown as { shards?: Map<number, unknown> }).shards;
+      if (shards) shards.set(0, { id: 0, ping: 42 });
+      else Object.defineProperty(client, 'pings', { value: new Map([[0, 42]]), configurable: true });
       return windows;
     };
     const apart = sent(10 * 60_000);
