@@ -49,14 +49,15 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
 
 /**
  * A `fetch` that answers the three routes the SDK calls (`/v1/config`, `/v1/ingest` and `/v1/privacy/erase`), signed
- * in with `apiKey` whatever the request carries, with no HTTP server: for a bot that serves no dashboard (ADR 0025).
- * The routes' own code answers (`sdk-api/`), and the checks Fastify makes before them are made here, so the SDK gets
- * the answers the collector's server gives. Any other path is a 404, and another method a 405. As `fetch` does, it
- * rejects with the signal's reason once the request's signal aborts, even while the answer is still being worked out.
+ * in with the app's `ingestKey` whatever the request carries, with no HTTP server: for a bot that serves no dashboard
+ * (ADR 0025). The routes' own code answers (`sdk-api/`), and the checks Fastify makes before them are made here, so the
+ * SDK gets the answers the collector's server gives. Any other path is a 404, and another method a 405. As `fetch`
+ * does, it rejects with the signal's reason once the request's signal aborts, even while the answer is still being
+ * worked out.
  */
-export function sdkFetch(deps: Deps, apiKey: string, log: Log): typeof fetch {
+export function sdkFetch(deps: Deps, ingestKey: string, log: Log): typeof fetch {
   const ingest = ingestHandler(deps, new AppStateCache(deps.store));
-  const verify = () => deps.keys.verify(apiKey, 'ingest');
+  const verify = () => deps.keys.verify(ingestKey, 'ingest');
 
   /** Each route's methods, the requests a minute its Fastify route allows, and its answer once that allows it. */
   const routes = new Map<string, Route>([
