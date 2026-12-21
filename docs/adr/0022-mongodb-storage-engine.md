@@ -123,16 +123,16 @@ Rollups are now written in layout 2:
   other and an upgrade rewrites it in place. `dims` is stored in name order, as parsing a `dimsKey` gives it, so the
   rollup job finds a group's minutes (or hours) by `dims` in layout 2 and by `dimsKey` in layout 1, and adds them up
   grouped by `dims` sorted on the server, which brings both layouts together. That cost the every-minute run about a
-  third more time at 30,000 commands a day (80 to 110 ms on a local server) while it still recomputed every group of
-  its hours; it now regroups only the groups whose minutes changed.
+  third more time at 30,000 commands a day (80 to 110 ms on a local server) while it carried every group of its window
+  up to hours; it now carries up only the groups whose minutes changed.
 - The job writes a document only when it differs from what is stored, field by field and in order, so a layout 1
   document that a recompute covers counts as changed and is written in layout 2, once.
 - Dimensions that are `null` stay. Leaving them out saved 0.2% on the same day, and would have changed `_id`s, which
   can't be rewritten in one step.
 
 The same day now takes 287 bytes per hourly document and the same indexes: 52% less for hours than at first, and 37%
-less than with only the end of each histogram left off, as across the three rollup collections. Hourly rollups come to
-about 215 MB after 13 months.
+less than with only the end of each histogram left off, for hours as for the three rollup collections together. Hourly
+rollups come to about 215 MB after 13 months.
 
 `LAYOUT_VERSION` now covers what documents hold as well as indexes. A start that finds the database at an older layout
 upgrades its rollups with update pipelines: the server works each document out from what it holds at that moment, so a
