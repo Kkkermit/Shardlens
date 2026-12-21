@@ -1162,12 +1162,21 @@ describe('MongoStore', () => {
       );
     };
     const dimsOf = (i: number) => ({ command: `c${i % 7}`, sub: null, outcome: i % 3 });
-    /** The same rollups as layout 1 stored them: dimensions in the order the job built them, 40 zeros for none. */
+    /**
+     * The same rollups as layout 1 stored them: dimensions in the order the job built them, and a histogram from bucket
+     * 0 of all 40 buckets (40 zeros for none) or, as the last collector to write layout 1 did, without the empty buckets
+     * at its end.
+     */
     const storeLayoutOne = async (docs: readonly RollupDoc[]) => {
       await m.c.rollup1h.insertMany(
-        docs.map((d) => {
+        docs.map((d, i) => {
           const old = layoutOne(d);
           old.dims = Object.fromEntries(Object.entries(old.dims).reverse());
+          if (i % 3 === 0) {
+            const { hist = [], ...rest } = old;
+            const end = hist.findLastIndex((x) => x !== 0) + 1;
+            return end > 0 ? { ...rest, hist: hist.slice(0, end) } : rest;
+          }
           return old.hist ? old : { ...old, hist: new Array<number>(BUCKETS).fill(0) };
         }),
       );
@@ -1209,6 +1218,8 @@ describe('MongoStore', () => {
       expect(new Set(before.map((p) => p.value)).size).toBeGreaterThan(2);
       await store.prepare();
       expect(await stored()).toEqual(expected(docs));
+      // Field by field in the order the rollup job writes them, so that it finds them unchanged and leaves them.
+      expect((await stored()).map((d) => Object.keys(d))).toEqual(expected(docs).map((d) => Object.keys(d)));
       expect(await layout()).toBe(LAYOUT_VERSION);
       expect(await p95()).toEqual(before);
       expect(await m.c.leases.countDocuments()).toBe(0);
@@ -1628,6 +1639,40 @@ describe('MongoStore', () => {
       const late = Date.now() - 30 * MINUTE;
       await write([{ id: uuidv7(late), ts: late, type: 'custom', name: 'ticket_opened', props: {}, user: user(2) }]);
       expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 1, '1h': 1, '1d': 1 });
+    });
+
+    it('rewrites a layout 1 rollup once, and one the layout upgrade rewrote not at all', async () => {
+      await write(flush(50));
+      await store.jobs.runRollups(new Date());
+      const grains = { '1m': m.c.rollup1m, '1h': m.c.rollup1h, '1d': m.c.rollup1d };
+      const count = async () => {
+        const n: Record<string, number> = {};
+        for (const [grain, rollups] of Object.entries(grains)) n[grain] = await rollups.countDocuments({ appId: APP });
+        return n;
+      };
+      /** Every rollup as an older collector left it, its dimensions in the order the job builds them. */
+      const asLayoutOne = async () => {
+        for (const rollups of Object.values(grains)) {
+          for (const doc of await rollups.find({ appId: APP }).toArray()) {
+            const old = layoutOne(doc);
+            old.dims = Object.fromEntries(Object.entries(old.dims).reverse());
+            await rollups.replaceOne({ _id: doc._id }, old);
+          }
+        }
+      };
+      const all = await count();
+      expect(all['1m']).toBeGreaterThan(1);
+
+      await asLayoutOne();
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual(all);
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 0, '1h': 0, '1d': 0 });
+
+      await asLayoutOne();
+      await m.c.counters.updateOne({ _id: 'index_layout' }, { $set: { n: 1 } }, { upsert: true });
+      await store.prepare();
+      expect(await m.c.rollup1m.countDocuments({ dimsKey: { $exists: true } })).toBe(0);
+      expect(await rollupWrites((s) => s.jobs.runRollups(new Date()))).toEqual({ '1m': 0, '1h': 0, '1d': 0 });
+      expect(await count()).toEqual(all);
     });
 
     it('writes no day document in a run without days, and only the changed one in the next run with days', async () => {

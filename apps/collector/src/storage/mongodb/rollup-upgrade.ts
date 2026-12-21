@@ -19,9 +19,11 @@ const LAYOUT_ONE = { dimsKey: { $exists: true } };
  * landing between a read and a write can't be undone: `dimsKey` dropped, the dimensions put in name order, the
  * histogram cut to the buckets from the first with a count to the last (`h0` where it starts, when not at 0), as
  * `rollupDoc` in `rollups.ts` writes them. A histogram that has an `h0` already keeps its place.
+ *
+ * Its fields come out in `rollupDoc`'s order (a field that evaluates to nothing is left out): the rollup job compares
+ * what it stores field by field, in order, and would otherwise write every upgraded document it recomputes once more.
  */
 const UPGRADE: Document[] = [
-  { $set: { dims: SORTED_DIMS } },
   { $set: { _counted: { $map: { input: { $ifNull: ['$hist', []] }, in: { $ne: ['$$this', 0] } } } } },
   {
     $set: {
@@ -30,7 +32,16 @@ const UPGRADE: Document[] = [
     },
   },
   {
-    $set: {
+    $replaceWith: {
+      _id: '$_id',
+      appId: '$appId',
+      metric: '$metric',
+      bucket: '$bucket',
+      dims: SORTED_DIMS,
+      count: '$count',
+      sum: '$sum',
+      min: '$min',
+      max: '$max',
       h0: {
         $let: {
           vars: { start: { $add: [{ $ifNull: ['$h0', 0] }, '$_first'] } },
@@ -46,7 +57,6 @@ const UPGRADE: Document[] = [
       },
     },
   },
-  { $unset: ['dimsKey', '_counted', '_first', '_end'] },
 ];
 
 /**
