@@ -1,5 +1,11 @@
 # @shardlens/client
 
+## 1.0.1
+
+### Patch Changes
+
+- 76b7529: Say what a server's `updatedAt` is: when its profile last changed, or the bot last joined or left.
+
 ## 1.0.0
 
 ### Major Changes

@@ -1,5 +1,16 @@
 # mongodb-bot
 
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [76b7529]
+- Updated dependencies [76b7529]
+- Updated dependencies [c0e7071]
+- Updated dependencies [76b7529]
+  - @shardlens/collector@1.5.0
+  - @shardlens/discordjs@1.4.0
+
 ## 0.0.2
 
 ### Patch Changes

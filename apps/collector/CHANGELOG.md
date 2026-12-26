@@ -1,5 +1,37 @@
 # @shardlens/collector
 
+## 1.5.0
+
+### Minor Changes
+
+- 76b7529: Gauges (memory, ping, cache sizes, Discord's approximate server and install counts) are kept no longer than single events, and at most 30 days as before. With
+  `rawRetentionDays: 14`, or the same choice in Settings, they now go after 14 days: the first daily job after the upgrade
+  deletes the older ones. If you never chose a number, nothing changes.
+
+  - A longer retention saved in Settings takes effect at once on PostgreSQL: events of the added days were refused for up
+    to an hour.
+  - The "Shards not reporting" alert gives a shard at least two minutes, whatever the rule's window, as pings can be a
+    minute apart.
+
+- 76b7529: Write only what changed, on both engines. Together with the SDK's hourly `refreshGuildCounts`, an idle bot in 85 servers
+  on MongoDB went from about 76 operations and 47 writes a minute to 11 and 2 between rounds (the job lease's three
+  renewals are counted as operations):
+
+  - A server's profile sent again unchanged is no longer rewritten. `updatedAt` in the API is now when it last changed, or
+    the bot last joined or left.
+  - A minute of REST calls stores a record of refused requests only when there were some.
+  - A registered command that hasn't changed is written once a day instead of every hour.
+  - On MongoDB, the every-minute rollup job marks only the minutes it changes, and unique-user counts are written only
+    when they changed.
+
+### Patch Changes
+
+- c0e7071: Use `mysql2` 3.25 for the MySQL and MariaDB event sink. Earlier versions could let a value break out of its quotes on a
+  server running in the `NO_BACKSLASH_ESCAPES` SQL mode. Versions from 3.26 are left out for now: they refuse a password
+  login to MySQL 8 over a connection without TLS, which would stop sinks that work today.
+- Updated dependencies [76b7529]
+  - @shardlens/schema@1.1.2
+
 ## 1.4.0
 
 ### Minor Changes
