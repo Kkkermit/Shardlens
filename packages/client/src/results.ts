@@ -228,6 +228,7 @@ export interface ServerProfile {
   baseline: boolean;
   firstCommandAt: string | null;
   lastCommandAt: string | null;
+  /** When the profile last changed. */
   updatedAt: string;
 }
 

@@ -82,7 +82,7 @@ const REST_WINDOW_DELAY_MS = 250;
 const APP_INFO_INTERVAL_MS = 30 * 60_000;
 const REGISTRY_INTERVAL_MS = 60 * 60_000;
 const PROFILES_PER_TICK = 250;
-/** `refreshGuildCounts`: one server every two seconds, at most 30 REST calls a minute. */
+/** `refreshGuildCounts`: one server every two seconds while a round lasts, at most 30 REST calls a minute. */
 const COUNT_REFRESH_MS = 2_000;
 
 /** Duck-typed so a second copy of discord.js in `node_modules` still counts as an interaction. */
@@ -399,7 +399,9 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
   let initialReady = false;
   if (!disabled.has('guilds')) {
     listen(Events.GuildCreate, 'guildCreate', (guild: Guild) => enqueue(guildJoin(guild), 3));
-    listen(Events.GuildUpdate, 'guildUpdate', (_old: Guild, guild: Guild) => enqueue(guildUpdate(guild), 1));
+    listen(Events.GuildUpdate, 'guildUpdate', (_old: Guild, guild: Guild) =>
+      enqueue(guildUpdate(guild, options.refreshGuildCounts), 1),
+    );
     listen(Events.GuildDelete, 'guildDelete', (guild: Guild) => enqueue(guildLeave(guild.id), 3));
     // discord.js also announces every server as "available" while a shard starts up. Only a server this process saw
     // go down is an outage ending.
@@ -580,12 +582,12 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
       ? MONGODB_GAUGE_INTERVAL_MS
       : GAUGE_INTERVAL_MS;
   // The dashboard and the "Shards not reporting" alert count a shard as down once its last ping is 2 minutes old, so
-  // with the other gauges further apart than a minute, pings go on their own as often as by default.
+  // with the other gauges further apart than a minute, pings go on their own once a minute.
   const pingsApart = gaugeIntervalMs > MINUTE_MS;
   if (!disabled.has('process')) {
     every(gaugeIntervalMs, 'gauges', () => enqueue(gaugeWindow(client, loop, !pingsApart), 0));
     if (pingsApart) {
-      every(GAUGE_INTERVAL_MS, 'pings', () => {
+      every(MINUTE_MS, 'pings', () => {
         const window = pingWindow(client);
         if (window) enqueue(window, 0);
       });

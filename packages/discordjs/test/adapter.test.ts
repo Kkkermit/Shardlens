@@ -244,7 +244,7 @@ describe('options', () => {
 
     const pingsOnly = apart.filter((names) => names.every((name) => name === 'shard.ping_ms'));
     const others = apart.filter((names) => names.includes('memory.rss_bytes'));
-    expect(pingsOnly).toHaveLength(20);
+    expect(pingsOnly).toHaveLength(10);
     expect(others).toHaveLength(1);
     expect(others[0]).not.toContain('shard.ping_ms');
 

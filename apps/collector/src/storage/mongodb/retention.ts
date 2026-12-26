@@ -1,5 +1,5 @@
 import type { Collection, Document, Filter } from 'mongodb';
-import { RETENTION_DAYS } from '../retention.js';
+import { gaugeDays, RETENTION_DAYS } from '../retention.js';
 import type { Mongo } from './connect.js';
 
 const DAY = 86_400_000;
@@ -76,7 +76,7 @@ export async function runRetention(m: Mongo, now: Date): Promise<void> {
     await c.auditLog.deleteMany({ appId, ts: { $lt: startOfDay(t - kept * DAY) } });
     await deleteByValue(c.gauges, { '_id.appId': appId }, '_id.name', (name) => ({
       '_id.name': String(name),
-      '_id.ts': { $lt: startOfDay(t - RETENTION_DAYS.gauges * DAY) },
+      '_id.ts': { $lt: startOfDay(t - gaugeDays(rawRetentionDays) * DAY) },
     }));
     await deleteByValue(c.rollup1m, { appId }, 'metric', (metric) => ({
       metric: String(metric),

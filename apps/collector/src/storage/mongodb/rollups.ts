@@ -19,9 +19,10 @@ import { type Grain, ROLLUP_SOURCES, type SourceRow } from './rollup-sources.js'
  * window from minutes on the server; here that would read every group of the day each minute, over the network.
  *
  * Carrying up only what changed would leave an hour or day wrong for good if a run stopped between writing minutes and
- * carrying them up, since the next run finds those minutes as they should be. A run's minutes stay marked until it
- * finishes (`DirtyBucketDoc`), so the next run carries every group of a minute that was marked when it started up to
- * its hour and day, changed or not. A backfill, which nothing marks, carries up every group it covers.
+ * carrying them up, since the next run finds those minutes as they should be. So a run marks the minutes it is about
+ * to change, and they stay marked until it finishes (`DirtyBucketDoc`): the next run carries every group of a minute
+ * that was marked when it started up to its hour and day, changed or not. A backfill, which nothing marks, carries up
+ * every group it covers.
  *
  * Today's day documents would be rewritten nearly every minute and are read almost never, so the scheduler has most
  * runs leave them behind their hours (`days: false`). Such a run records the day (`shardlens_rollup_days_behind`)
@@ -36,7 +37,7 @@ const DAY = 86_400_000;
 const CHUNK_MS: Record<Grain, number> = { minute: 6 * HOUR, hour: 7 * DAY, day: 31 * DAY };
 /** Histogram buckets are int4 on PostgreSQL, which keeps a full one at the maximum. */
 const INT4_MAX = 2_147_483_647;
-/** The `appId` of a minute a run has started on (`DirtyBucketDoc`). */
+/** The `appId` of a minute a run is changing (`DirtyBucketDoc`). */
 const RUN_MARK = '';
 
 const floorTo = (ms: number, step: number) => Math.floor(ms / step) * step;
@@ -72,6 +73,9 @@ const ALL_DAYS: ToDays = async (hours) => hours;
 
 /** Whether a minute's groups are carried up whether or not they changed, by its start in epoch ms. */
 type Recheck = (minute: number) => boolean;
+
+/** Called before documents are written or deleted, with the starts of their buckets in epoch ms. */
+type BeforeWrite = (buckets: ReadonlySet<number>) => Promise<void>;
 
 /** Statements that failed on their data, as `what grain from–to`. */
 type Skipped = string[];
@@ -207,6 +211,7 @@ async function rollupFromRaw(
   to: Date,
   skipped: Skipped,
   recheck: Recheck = () => false,
+  beforeWrite?: BeforeWrite,
 ): Promise<Touched> {
   const produced = new Map<string, RollupDoc>();
   const metrics: (string | RegExp)[] = [];
@@ -244,7 +249,10 @@ async function rollupFromRaw(
     written.push(keyOf(doc));
     ops.push({ deleteOne: { filter: { _id: doc._id } } });
   }
-  if (ops.length > 0) await into.bulkWrite(ops, { ordered: false });
+  if (ops.length > 0) {
+    await beforeWrite?.(new Set(written.map((k) => k.bucket)));
+    await into.bulkWrite(ops, { ordered: false });
+  }
   return { written, recheck: unchanged };
 }
 
@@ -399,13 +407,23 @@ async function recompute(
   skipped: Skipped,
   recheck: Recheck,
   toDays: ToDays = ALL_DAYS,
+  beforeMinutes?: BeforeWrite,
 ): Promise<void> {
   const minuteFloor = minuteRollupFloor(now);
   if (to > minuteFloor) {
     for (const [start, ids] of byStart(apps, Math.max(from, minuteFloor))) {
       for (let lo = start; lo < to; lo += CHUNK_MS.minute) {
         const hi = Math.min(to, lo + CHUNK_MS.minute);
-        const minutes = await rollupFromRaw(m, 'minute', ids, new Date(lo), new Date(hi), skipped, recheck);
+        const minutes = await rollupFromRaw(
+          m,
+          'minute',
+          ids,
+          new Date(lo),
+          new Date(hi),
+          skipped,
+          recheck,
+          beforeMinutes,
+        );
         const hours = await cascade(m, 'hour', minutes, minuteFloor, skipped);
         await cascade(m, 'day', await toDays(hours), minuteFloor, skipped);
       }
@@ -502,9 +520,9 @@ async function toDo(m: Mongo, apps: string[], from: Date, end: Date): Promise<{ 
 /**
  * Recomputes the recent minutes and the marked ones, and carries them up. Returns how many windows that took.
  *
- * Marks stay until the run that recomputed their minutes finishes, and the run marks its own recent minutes too: a run
- * that fails or dies leaves them for the next, which carries every group of those minutes up to its hour and day. A
- * mark raised again by a late event while the run works (`n`) stays.
+ * Marks stay until the run that recomputed their minutes finishes, and the run marks each recent minute before it
+ * changes it: a run that fails or dies leaves them for the next, which carries every group of those minutes up to its
+ * hour and day. A mark raised again by a late event while the run works (`n`) stays.
  */
 async function recomputeMinutes(
   m: Mongo,
@@ -517,8 +535,8 @@ async function recomputeMinutes(
 ): Promise<number> {
   const { c } = m;
   // The oldest marked minutes first, as many as one run takes, whichever apps marked them (a minute has a mark per
-  // app and one of a run's). Those of the recent window are read before this run marks its own: a mark there now is a
-  // late event's, or a run's that didn't finish. A backlog bigger than a run takes leaves them out of the first read.
+  // app and one of a run's). Those of the recent window are read before this run marks any: a mark there now is a late
+  // event's, or a run's that didn't finish. A backlog bigger than a run takes leaves them out of the first read.
   const limit = MAX_DIRTY_SPAN_MS / MINUTE;
   const cap = limit * (apps.length + 1);
   const marks = await c.dirtyBuckets
@@ -537,24 +555,31 @@ async function recomputeMinutes(
   const claimed = older.filter((d) => taken.has(d._id.bucket.getTime()));
   const recheck = new Set([...buckets, ...recent.map((d) => d._id.bucket.getTime())]);
 
-  const own: DirtyBucketDoc['_id'][] = [];
-  for (let b = recentFrom; b < end; b += MINUTE) own.push({ appId: RUN_MARK, bucket: new Date(b) });
-  await c.dirtyBuckets.bulkWrite(
-    own.map((_id) => ({ updateOne: { filter: { _id }, update: { $setOnInsert: { n: 0 } }, upsert: true } })),
-    { ordered: false },
-  );
+  const own = new Set(recent.filter((d) => d._id.appId === RUN_MARK).map((d) => d._id.bucket.getTime()));
+  const runMark = (bucket: number): DirtyBucketDoc['_id'] => ({ appId: RUN_MARK, bucket: new Date(bucket) });
+  // Older minutes are recomputed because they are marked, and stay so until the end of the run.
+  const mark: BeforeWrite = async (minutes) => {
+    const unmarked = [...minutes].filter((b) => b >= recentFrom && !own.has(b));
+    if (unmarked.length === 0) return;
+    await c.dirtyBuckets.bulkWrite(
+      unmarked.map((b) => ({
+        updateOne: { filter: { _id: runMark(b) }, update: { $setOnInsert: { n: 0 } }, upsert: true },
+      })),
+      { ordered: false },
+    );
+    for (const b of unmarked) own.add(b);
+  };
 
   // Newest first: what the dashboard shows now doesn't wait behind old history.
   const windows = mergeWindows([[recentFrom, end], ...buckets.map((b): [number, number] => [b, b + MINUTE])]).reverse();
-  for (const [from, to] of windows) await recompute(m, from, to, now, apps, skipped, (b) => recheck.has(b), toDays);
+  for (const [from, to] of windows)
+    await recompute(m, from, to, now, apps, skipped, (b) => recheck.has(b), toDays, mark);
 
-  await c.dirtyBuckets.bulkWrite(
-    [
-      ...claimed.map((d) => ({ deleteOne: { filter: { _id: d._id, n: d.n } } })),
-      ...own.map((_id) => ({ deleteOne: { filter: { _id } } })),
-    ],
-    { ordered: false },
-  );
+  const done = [
+    ...claimed.map((d) => ({ deleteOne: { filter: { _id: d._id, n: d.n } } })),
+    ...[...own].map((b) => ({ deleteOne: { filter: { _id: runMark(b) } } })),
+  ];
+  if (done.length > 0) await c.dirtyBuckets.bulkWrite(done, { ordered: false });
   return windows.length;
 }
 

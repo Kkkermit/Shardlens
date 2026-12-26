@@ -9,6 +9,7 @@ import {
   OUTCOME,
   parseUserHash,
 } from '../../../ingest/codes.js';
+import { hasInvalid } from '../../../ingest/rest-window.js';
 import { type CommandRun, ServerActivity } from '../../../ingest/server-activity.js';
 import { LATE_MS } from '../../rollup-windows.js';
 import type { IngestContext, IngestItem, IngestStorage, SealedActor, WriteResult } from '../../store.js';
@@ -141,6 +142,8 @@ export async function writeEvents(
   const errorRows: unknown[][] = [];
   const restRows: unknown[][] = [];
   const invalidRows: unknown[][] = [];
+  /** The IDs of the REST windows without a `rest_invalid` row: one whose calls are stored now is new. */
+  const windowIds: string[] = [];
   const rateRows: unknown[][] = [];
   const customRows: unknown[][] = [];
   const gaugeRows: unknown[][] = [];
@@ -330,15 +333,11 @@ export async function writeEvents(
         e.rows.forEach((r, i) => {
           restRows.push([e.id, i, ts, ctx.appId, r.method, r.route, r.status, r.count, r.retries, r.latency, e.weight]);
         });
-        invalidRows.push([
-          e.id,
-          ts,
-          ctx.appId,
-          e.invalid.count401,
-          e.invalid.count403,
-          e.invalid.count429,
-          e.invalid.shared429,
-        ]);
+        if (hasInvalid(e.invalid)) {
+          const { count401, count403, count429, shared429 } = e.invalid;
+          invalidRows.push([e.id, ts, ctx.appId, count401, count403, count429, shared429]);
+        } else if (e.rows.length > 0) windowIds.push(e.id.toLowerCase());
+        else result.accepted++;
         break;
       case 'rate_limit':
         markLate(e.ts);
@@ -468,12 +467,20 @@ export async function writeEvents(
     ['id', 'ts', 'app_id', 'interaction_id', 'command', 'error_class', 'error_code', 'handler_ms', 'weight'],
     errorRows,
   );
+  const freshWindows = new Set<string>();
   await insertRows(
     tx,
     'rest_calls',
     ['event_id', 'row_no', 'ts', 'app_id', 'method', 'route', 'status', 'count', 'retries', 'hist', 'weight'],
     restRows,
+    undefined,
+    (ids) => {
+      for (const id of ids) freshWindows.add(id);
+    },
   );
+  const windows = windowIds.filter((id) => freshWindows.has(id)).length;
+  result.accepted += windows;
+  result.duplicates += windowIds.length - windows;
   await counted('rest_invalid', ['id', 'ts', 'app_id', 'count401', 'count403', 'count429', 'shared429'], invalidRows);
   await counted('rate_limits', ['id', 'ts', 'app_id', 'scope', 'global', 'route', 'method', 'retry_after'], rateRows);
   const freshCustom = ctx.mirror ? new Set<string>() : undefined;
@@ -637,8 +644,12 @@ async function applyRegistry(
     'command_registry',
     ['app_id', 'command_id', 'name', 'type', 'guild_id', 'subcommands'],
     commands.map((c) => [appId, c.id, c.name, c.type, c.guild ?? null, c.subcommands]),
+    // Listed every hour: a command that hasn't changed is written once a day, for `last_seen`.
     `ON CONFLICT (app_id, command_id) DO UPDATE SET name = EXCLUDED.name, type = EXCLUDED.type,
-       subcommands = EXCLUDED.subcommands, last_seen = now()`,
+       subcommands = EXCLUDED.subcommands, last_seen = now()
+     WHERE (command_registry.name, command_registry.type, command_registry.subcommands)
+             IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.type, EXCLUDED.subcommands)
+        OR command_registry.last_seen < now() - interval '1 day'`,
   );
   // The registry lists global commands; drop global ones that were unregistered.
   await tx.query(

@@ -69,12 +69,17 @@ export async function settle(m: Mongo, appId: string, applied: readonly Lifecycl
   );
 }
 
+const REMOVE = '$$REMOVE';
 /** A value from the batch inside an update pipeline, where a string starting with `$` would name a field. */
-const literal = (value: unknown) => (value === null ? '$$REMOVE' : { $literal: value });
+const literal = (value: unknown) => (value === null ? REMOVE : { $literal: value });
 const missing = (field: string) => ({ $eq: [{ $type: field }, 'missing'] });
 
+/**
+ * A server's profile, as the fields of a `$set`. `updatedAt` moves only when another of them does, so MongoDB finds
+ * nothing to change in a profile sent again as it was, and writes nothing.
+ */
 function profile(info: GuildInfo, now: Date): Document {
-  return {
+  const fields: Document = {
     name: literal(info.name),
     icon: literal(info.icon),
     memberCount: literal(info.memberCount),
@@ -94,7 +99,13 @@ function profile(info: GuildInfo, now: Date): Document {
     stickerCount: literal(info.stickerCount),
     // PostgreSQL keeps the bits as a number: leading zeros go.
     botPermissions: literal(BigInt(info.botPermissions).toString()),
-    updatedAt: literal(now),
+  };
+  const changed = Object.entries(fields).map(([name, value]) =>
+    value === REMOVE ? { $not: [missing(`$${name}`)] } : { $ne: [`$${name}`, value] },
+  );
+  return {
+    ...fields,
+    updatedAt: { $cond: [{ $or: [missing('$updatedAt'), ...changed] }, literal(now), '$updatedAt'] },
   };
 }
 

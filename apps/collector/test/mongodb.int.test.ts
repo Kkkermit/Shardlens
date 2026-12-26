@@ -855,9 +855,8 @@ describe('MongoStore', () => {
       const filter = { metric: 'interactions', 'dims.command': 'interrupted' };
       expect(await rollup('1m', filter)).toHaveLength(1);
       expect(await rollup('1h', filter)).toHaveLength(0);
-      // The late minute's mark and the failed run's own marks are still there.
-      expect(await m.c.dirtyBuckets.countDocuments({ '_id.appId': APP })).toBe(1);
-      expect(await m.c.dirtyBuckets.countDocuments({ '_id.appId': '' })).toBeGreaterThanOrEqual(5);
+      // The late minute's mark is still there. The run marked none of its own: it changed no recent minute.
+      expect(await m.c.dirtyBuckets.find().toArray()).toMatchObject([{ _id: { appId: APP } }]);
       await store.jobs.runRollups();
       expect((await rollup('1h', filter))[0]?.count).toBe(1);
       expect((await rollup('1d', filter))[0]?.count).toBe(1);
@@ -889,6 +888,8 @@ describe('MongoStore', () => {
         const filter = { metric: 'interactions', 'dims.command': 'stopped' };
         expect(await rollup('1m', filter)).toHaveLength(1);
         expect(await rollup('1d', filter)).toHaveLength(0);
+        // Only the minute the run changed is marked.
+        expect((await m.c.dirtyBuckets.find().toArray()).map((d) => d._id.bucket.getTime())).toEqual([minuteOf(ts)]);
         await store.jobs.runRollups(new Date(Date.now() + later));
         expect((await rollup('1h', filter))[0]?.count).toBe(1);
         expect((await rollup('1d', filter))[0]?.count).toBe(1);
@@ -1409,6 +1410,13 @@ describe('MongoStore', () => {
           })),
         ),
       );
+      // Never kept longer than the app's single events.
+      await m.c.gauges.insertMany(
+        [1, 10].map((days) => ({
+          _id: { appId: SHORT, name: 'memory.rss_bytes', shard: -1, instance: 'a', ts: ago(days) },
+          value: 1,
+        })),
+      );
       const rollupDoc = (bucket: Date, metric: string) => ({
         _id: new Binary(randomBytes(32)),
         appId: APP,
@@ -1471,7 +1479,8 @@ describe('MongoStore', () => {
       expect(await names(APP)).toEqual(['kept_10', 'kept_50']);
       expect(await names(SHORT)).toEqual(['kept_1']);
       expect((await m.c.auditLog.find().toArray()).map((d) => d.ts.getTime())).toEqual([ago(1).getTime()]);
-      expect(await m.c.gauges.countDocuments()).toBe(2);
+      expect(await m.c.gauges.countDocuments({ '_id.appId': APP })).toBe(2);
+      expect((await m.c.gauges.find({ '_id.appId': SHORT }).toArray()).map((d) => d._id.ts)).toEqual([ago(1)]);
       expect((await m.c.rollup1m.find().toArray()).map((d) => d.bucket.getTime())).toEqual([ago(1).getTime()]);
       expect((await m.c.rollup1h.find().toArray()).map((d) => d.bucket.getTime())).toEqual([ago(30).getTime()]);
       expect(await m.c.rollup1d.countDocuments()).toBe(1);
@@ -1559,7 +1568,7 @@ describe('MongoStore', () => {
           flush(300).map((e, index) => ({ index, event: Event.parse(e) })),
         ),
       );
-      expect(small.sort()).toEqual(['insert', 'insert', 'insert', 'insert', 'insert', 'update', 'update', 'update']);
+      expect(small.sort()).toEqual(['insert', 'insert', 'insert', 'insert', 'update', 'update', 'update']);
       expect(large).toHaveLength(small.length);
     });
 
@@ -1585,7 +1594,23 @@ describe('MongoStore', () => {
       const run = await sent((s) => s.jobs.runRollups(new Date()));
       expect(run.length).toBeLessThanOrEqual(30);
       const quiet = await sent((s) => s.jobs.runUniques());
-      expect(quiet.length).toBeLessThanOrEqual(1 + 4 * 2);
+      expect(quiet.length).toBeLessThanOrEqual(1 + 5 * 2);
+    });
+
+    it('writes no count of unique users and no mark of a minute when a run finds nothing changed', async () => {
+      const period = periodLabel('month', new Date());
+      await ensureSalt(store, APP, period);
+      await write(flush(5));
+      const now = new Date();
+      await store.jobs.runRollups(now);
+      await store.jobs.runUniques();
+      const again = await sent(async (s) => {
+        await s.jobs.runRollups(now);
+        await s.jobs.runUniques();
+      });
+      expect(again.filter((name) => name === 'update' || name === 'insert' || name === 'delete')).toEqual([]);
+      await write([interaction(user(99), { command: 'new' })]);
+      expect(await sent((s) => s.jobs.runUniques())).toContain('update');
     });
 
     it('sends two commands and writes nothing on a run while the bot is quiet', async () => {

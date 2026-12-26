@@ -1,6 +1,6 @@
 import { type Db, type Tx, transaction } from '../../db.js';
 import { periodIdent } from '../periods.js';
-import { ACCEPT_BACK_DAYS, RETENTION_DAYS } from '../retention.js';
+import { ACCEPT_BACK_DAYS, gaugeDays, RETENTION_DAYS } from '../retention.js';
 
 type DailyTable = keyof typeof RETENTION_DAYS;
 /** Raw tables partitioned by day. */
@@ -16,6 +16,7 @@ function day(ms: number): string {
 }
 
 function keptDays(table: DailyTable, retention: Retention): number {
+  if (table === 'gauges') return gaugeDays(retention.rawDays);
   const setting = RETENTION_DAYS[table];
   return setting === 'raw' ? retention.rawDays : setting === 'audit' ? retention.auditDays : setting;
 }

@@ -6,7 +6,7 @@ import type { KeyAuth } from '../security/auth.js';
 import { auditCipher } from '../security/crypto.js';
 import { gunzipBounded } from '../security/gzip.js';
 import type { Deps } from '../server.js';
-import { ACCEPT_BACK_DAYS, RETENTION_DAYS } from '../storage/retention.js';
+import { ACCEPT_BACK_DAYS, gaugeDays } from '../storage/retention.js';
 import type { IngestContext, IngestItem, WriteResult } from '../storage/store.js';
 import type { Answer } from './answer.js';
 
@@ -133,8 +133,7 @@ export function ingestHandler(
       const keepDays = Math.min(ACCEPT_BACK_DAYS, appRecord?.rawRetentionDays ?? ACCEPT_BACK_DAYS);
       const oldest = now - (keepDays - 1) * 86_400_000;
       // Events written to gauges must also fit the gauge table's shorter window, or the insert would fail the batch.
-      const gaugeDays = Math.min(keepDays, RETENTION_DAYS.gauges);
-      const oldestGauge = now - (gaugeDays - 1) * 86_400_000;
+      const oldestGauge = now - (gaugeDays(keepDays) - 1) * 86_400_000;
       const items: IngestItem[] = [];
       parsed.events.forEach((event, i) => {
         const index = positions[i]!;

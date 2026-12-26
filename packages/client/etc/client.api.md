@@ -830,7 +830,6 @@ export interface ServerProfile {
     sizeAtJoin: number | null;
     // (undocumented)
     stickerCount: number | null;
-    // (undocumented)
     updatedAt: string;
     // (undocumented)
     verificationLevel: number | null;
