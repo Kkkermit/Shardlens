@@ -14,7 +14,7 @@ allowBuilds:
 # One version of each shared dev tool across the workspace. Packages reference these with "catalog:".
 catalog:
   '@arethetypeswrong/cli': ^0.18.5
-  '@microsoft/api-extractor': ^7.60.1
+  '@microsoft/api-extractor': ^7.61.2
   '@types/node': ^24.19.2
   discord-api-types: ^0.38.59
   discord.js: ^14.28.1
@@ -38,6 +38,12 @@ overrides:
   ws@>=8.0.0 <8.23.0: ^8.23.3
   # GHSA-3924-r96c-gp9w (fixed in minimatch 11.0.10), reached through @fastify/static > glob, whose range allows it.
   minimatch@>=11.0.0 <11.0.10: ^11.0.10
+  # GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr (fixed in domutils 4.1.0), reached through astro > svgo (docs build only).
+  # css-select 7 is the first to take domutils 4 and css-what 8.
+  svgo>css-select: ^7.0.0
+  svgo>css-what: ^8.1.0
+  # semver's slow range parsing (fixed in 7.8.6), reached through @microsoft/api-extractor (API reports only)
+  semver@>=7.0.0 <7.8.6: ^7.8.6
 
 # Exact versions released too recently to pass pnpm's minimum-release-age check. Remove an entry once it is old enough.
 minimumReleaseAgeExclude:
