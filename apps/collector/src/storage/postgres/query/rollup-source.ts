@@ -1,5 +1,5 @@
 import type { Db } from '../../../db.js';
-import { ACCEPT_BACK_DAYS } from '../../retention.js';
+import { ACCEPT_BACK_DAYS, gaugeDays } from '../../retention.js';
 
 const DAY = 86_400_000;
 const BUCKET_MS = { rollup_1m: 60_000, rollup_1h: 3_600_000, rollup_1d: DAY } as const;
@@ -21,8 +21,17 @@ export function rollupSource(from: Date, now: Date, minutes = false): { table: k
  * answer says from when, so the dashboard can say what it counted.
  */
 export async function rawFrom(db: Db, appId: string, from: Date, now: Date): Promise<Date> {
+  return new Date(Math.max(from.getTime(), now.getTime() - (await rawDays(db, appId)) * DAY));
+}
+
+/** As `rawFrom`, for gauges: partitions are shared, so another app's longer retention can keep this one's rows. */
+export async function gaugesFrom(db: Db, appId: string, from: Date, now: Date): Promise<Date> {
+  return new Date(Math.max(from.getTime(), now.getTime() - gaugeDays(await rawDays(db, appId)) * DAY));
+}
+
+async function rawDays(db: Db, appId: string): Promise<number> {
   const app = await db.query<{ days: number }>('SELECT raw_retention_days AS days FROM apps WHERE app_id = $1', [
     appId,
   ]);
-  return new Date(Math.max(from.getTime(), now.getTime() - (app.rows[0]?.days ?? ACCEPT_BACK_DAYS) * DAY));
+  return app.rows[0]?.days ?? ACCEPT_BACK_DAYS;
 }

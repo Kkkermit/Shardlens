@@ -5,6 +5,9 @@ import type { Store } from '../storage/store.js';
 /** Usually a changed `SHARDLENS_SETTINGS_KEY`. */
 export const UNREADABLE_WEBHOOK = 'The saved webhook could not be decrypted. Save the alert again.';
 
+/** Pings can be a minute apart, so a shard counts as not reporting once it is silent for two, as on the dashboard. */
+const STALE_SHARD_S = 120;
+
 /** Minimum time between two notifications for the same rule. */
 const ALERT_DEBOUNCE_MS = 30 * 60_000;
 
@@ -46,7 +49,8 @@ export async function runAlerts(
   let fired = 0;
   for (const rule of await store.alerts.active()) {
     if (rule.lastFired && now.getTime() - rule.lastFired.getTime() < ALERT_DEBOUNCE_MS) continue;
-    const value = await store.alerts.metricValue(rule.appId, rule.metric, rule.windowS);
+    const windowS = rule.metric === 'stale_shards' ? Math.max(STALE_SHARD_S, rule.windowS) : rule.windowS;
+    const value = await store.alerts.metricValue(rule.appId, rule.metric, windowS);
     if (value === null || !breaches(value, rule.comparator, rule.threshold)) continue;
     const meta = LABELS[rule.metric] ?? { label: rule.metric, unit: (v: number) => String(v) };
     let url: string;
@@ -57,7 +61,7 @@ export async function runAlerts(
       await store.alerts.recordFiring(rule, now, value, false, UNREADABLE_WEBHOOK);
       continue;
     }
-    const minutes = Math.round(rule.windowS / 60);
+    const minutes = Math.round(windowS / 60);
     const result = await postToDiscordWebhook(
       url,
       {

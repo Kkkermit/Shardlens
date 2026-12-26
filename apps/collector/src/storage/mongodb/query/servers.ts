@@ -5,7 +5,7 @@ import type { GuildDoc } from '../collections.js';
 import type { Mongo } from '../connect.js';
 import { guildProfiles } from './guild-profiles.js';
 import { idPrefix } from './id-prefix.js';
-import { rollupSource } from './read-window.js';
+import { gaugesFrom, rollupSource } from './read-window.js';
 import { currentPeriodStart } from './salt-period-start.js';
 import { dayText, wallClock } from './zoned-buckets.js';
 
@@ -342,6 +342,7 @@ async function growth(m: Mongo, appId: string, spec: Spec<'growth'>, now: Date):
   const from = new Date(spec.range.from);
   const to = new Date(spec.range.to);
   const source = rollupSource(m, from, now);
+  const gaugesStart = await gaugesFrom(m, appId, from, now);
   const inRange = { $gte: from, $lt: to };
   const joins = { $eq: ['$metric', 'guild.joins'] };
   const leaves = { $eq: ['$metric', 'guild.leaves'] };
@@ -467,7 +468,7 @@ async function growth(m: Mongo, appId: string, spec: Spec<'growth'>, now: Date):
       .toArray(),
     m.c.gauges
       .aggregate<{ _id: string; value: number }>([
-        { $match: { '_id.appId': appId, '_id.name': 'app.approx_guilds', '_id.ts': inRange } },
+        { $match: { '_id.appId': appId, '_id.name': 'app.approx_guilds', '_id.ts': { $gte: gaugesStart, $lt: to } } },
         { $group: { _id: dayText('$_id.ts'), value: { $max: '$value' } } },
         { $sort: { _id: 1 } },
       ])

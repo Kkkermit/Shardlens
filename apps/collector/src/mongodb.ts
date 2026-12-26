@@ -60,8 +60,8 @@ export interface MongoCollectorOptions {
   /** 32 random bytes, base64, to allow audit mode. Kept out of MongoDB on purpose: set it from your environment. */
   auditKey?: string | undefined;
   /**
-   * Days single events are kept, 7 to 90, instead of the dashboard's Settings (default 35). Fewer days take less space
-   * and fewer deletes; charts by hour and day are kept regardless.
+   * Days single events are kept, 7 to 90, and gauges with them, up to 30, instead of the dashboard's Settings (default
+   * 35). Fewer days take less space and fewer deletes; charts by hour and day are kept regardless.
    */
   rawRetentionDays?: number | undefined;
   /** Your application's public key, to receive Discord webhook events (needs a public HTTPS `dashboard`). */

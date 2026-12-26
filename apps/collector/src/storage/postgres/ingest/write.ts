@@ -478,7 +478,7 @@ export async function writeEvents(
       for (const id of ids) freshWindows.add(id);
     },
   );
-  const windows = windowIds.filter((id) => freshWindows.has(id)).length;
+  const windows = new Set(windowIds.filter((id) => freshWindows.has(id))).size;
   result.accepted += windows;
   result.duplicates += windowIds.length - windows;
   await counted('rest_invalid', ['id', 'ts', 'app_id', 'count401', 'count403', 'count429', 'shared429'], invalidRows);

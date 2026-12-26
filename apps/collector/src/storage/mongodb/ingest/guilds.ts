@@ -74,12 +74,9 @@ const REMOVE = '$$REMOVE';
 const literal = (value: unknown) => (value === null ? REMOVE : { $literal: value });
 const missing = (field: string) => ({ $eq: [{ $type: field }, 'missing'] });
 
-/**
- * A server's profile, as the fields of a `$set`. `updatedAt` moves only when another of them does, so MongoDB finds
- * nothing to change in a profile sent again as it was, and writes nothing.
- */
-function profile(info: GuildInfo, now: Date): Document {
-  const fields: Document = {
+/** A server's profile, as the fields of a `$set`. */
+function profile(info: GuildInfo): Document {
+  return {
     name: literal(info.name),
     icon: literal(info.icon),
     memberCount: literal(info.memberCount),
@@ -100,13 +97,6 @@ function profile(info: GuildInfo, now: Date): Document {
     // PostgreSQL keeps the bits as a number: leading zeros go.
     botPermissions: literal(BigInt(info.botPermissions).toString()),
   };
-  const changed = Object.entries(fields).map(([name, value]) =>
-    value === REMOVE ? { $not: [missing(`$${name}`)] } : { $ne: [`$${name}`, value] },
-  );
-  return {
-    ...fields,
-    updatedAt: { $cond: [{ $or: [missing('$updatedAt'), ...changed] }, literal(now), '$updatedAt'] },
-  };
 }
 
 /** A server added the bot while it was online. A server new to the store keeps `detectedAtStartup` false. */
@@ -117,7 +107,8 @@ function join(appId: string, ts: Date, info: GuildInfo, detected: boolean, now: 
       update: [
         {
           $set: {
-            ...profile(info, now),
+            ...profile(info),
+            updatedAt: literal(now),
             detectedAtStartup: { $cond: [missing('$joinedAt'), false, detected] },
             joinedAt: literal(ts),
             sizeAtJoin: literal(info.memberCount),
@@ -134,24 +125,34 @@ function join(appId: string, ts: Date, info: GuildInfo, detected: boolean, now: 
 /**
  * Profile refresh. Creates the server as an existing install if it isn't known yet: with several shards, a profile can
  * arrive before the last shard's first snapshot, and a join always comes as a guild_join.
+ *
+ * `updatedAt` moves only when another field does, so MongoDB finds nothing to change in a profile sent again as it was,
+ * and writes nothing.
  */
 function update(appId: string, info: GuildInfo, now: Date): AnyBulkWriteOperation<GuildDoc> {
+  const joinedAt = literal(new Date(info.joinedAt));
+  const fields = profile(info);
+  const changed = Object.entries(fields).map(([name, value]) =>
+    value === REMOVE ? { $not: [missing(`$${name}`)] } : { $ne: [`$${name}`, value] },
+  );
+  // Servers imported by the first snapshot only know the snapshot time; the profile has Discord's join time.
+  const imported = { $or: [missing('$joinedAt'), { $eq: ['$baseline', true] }] };
   return {
     updateOne: {
       filter: { _id: guildKey(appId, info.guild) },
       update: [
         {
           $set: {
-            ...profile(info, now),
-            sizeAtJoin: { $ifNull: ['$sizeAtJoin', literal(info.memberCount)] },
-            // Servers imported by the first snapshot only know the snapshot time; the profile has Discord's join time.
-            joinedAt: {
+            ...fields,
+            updatedAt: {
               $cond: [
-                { $or: [missing('$joinedAt'), { $eq: ['$baseline', true] }] },
-                literal(new Date(info.joinedAt)),
-                '$joinedAt',
+                { $or: [...changed, missing('$sizeAtJoin'), { $and: [imported, { $ne: ['$joinedAt', joinedAt] }] }] },
+                literal(now),
+                '$updatedAt',
               ],
             },
+            sizeAtJoin: { $ifNull: ['$sizeAtJoin', literal(info.memberCount)] },
+            joinedAt: { $cond: [imported, joinedAt, '$joinedAt'] },
             baseline: { $ifNull: ['$baseline', true] },
             detectedAtStartup: { $ifNull: ['$detectedAtStartup', false] },
           },

@@ -2,7 +2,7 @@ import type { QueryAnswer, QueryStorage, SettingValues } from '../../store.js';
 import type { Mongo } from '../connect.js';
 import { idPrefix } from './id-prefix.js';
 import { premiumShare } from './premium-share.js';
-import { rawFrom } from './read-window.js';
+import { gaugesFrom, rawFrom } from './read-window.js';
 import { dayText, wallClock } from './zoned-buckets.js';
 
 const DAY = 86_400_000;
@@ -110,9 +110,16 @@ async function premium(m: Mongo, appId: string, range: Range, now: Date): Promis
 }
 
 /** User installs and uninstalls (webhook events) and Discord's approximate counts. */
-async function installs(m: Mongo, appId: string, range: Range, timezone: string): Promise<QueryAnswer<'installs'>> {
+async function installs(
+  m: Mongo,
+  appId: string,
+  range: Range,
+  timezone: string,
+  now: Date,
+): Promise<QueryAnswer<'installs'>> {
   const from = new Date(range.from);
   const to = new Date(range.to);
+  const gaugesStart = await gaugesFrom(m, appId, from, now);
   const authorized = { $eq: ['$type', 'APPLICATION_AUTHORIZED'] };
   const countIf = (cond: unknown) => ({ $sum: { $cond: [cond, 1, 0] } });
   const [daily, scopes, approx, info] = await Promise.all([
@@ -140,7 +147,13 @@ async function installs(m: Mongo, appId: string, range: Range, timezone: string)
       .toArray(),
     m.c.gauges
       .aggregate<{ _id: string; value: number }>([
-        { $match: { '_id.appId': appId, '_id.name': 'app.approx_user_installs', '_id.ts': { $gte: from, $lt: to } } },
+        {
+          $match: {
+            '_id.appId': appId,
+            '_id.name': 'app.approx_user_installs',
+            '_id.ts': { $gte: gaugesStart, $lt: to },
+          },
+        },
         { $group: { _id: dayText('$_id.ts'), value: { $max: '$value' } } },
         { $sort: { _id: 1 } },
       ])
@@ -187,7 +200,7 @@ async function badge(m: Mongo, appId: string, metric: string): Promise<number | 
 export function mongoReportsQueries(m: Mongo): Pick<QueryStorage, 'premium' | 'installs' | 'badge'> {
   return {
     premium: (appId, spec, now) => premium(m, appId, spec.range, now),
-    installs: (appId, spec) => installs(m, appId, spec.range, spec.timezone),
+    installs: (appId, spec, now) => installs(m, appId, spec.range, spec.timezone, now),
     badge: (appId, metric) => badge(m, appId, metric),
   };
 }

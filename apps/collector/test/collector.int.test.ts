@@ -486,6 +486,8 @@ describe('ingest edge cases', () => {
       accepted: 1,
       duplicates: 3,
     });
+    const twice = window([row('/d'), row('/e')]);
+    expect((await ingest(h.app, envelope([twice, twice]))).json()).toMatchObject({ accepted: 1, duplicates: 1 });
     const ids = [refused.id, onlyRefused.id].sort();
     const stored: string[] = onPostgres
       ? (await h.db.query('SELECT id::text FROM rest_invalid WHERE app_id = $1', [APP_ID])).rows.map((r) => r.id)
@@ -1100,6 +1102,16 @@ describe('servers and snapshots', () => {
       expect((await send(change)).updatedAt).toBe(next.updatedAt);
       last = next;
     }
+    // Back after leaving, with the profile it left with.
+    const event = async (type: string, rest: object) => {
+      await ingest(h.app, envelope([{ id: uuidv7(), ts: Date.now(), type, detectedAtStartup: false, ...rest }]));
+      return (await query(h.app, { kind: 'server', guild: id })).json().profile;
+    };
+    const left = await event('guild_leave', { guild: id });
+    const info = guildInfo(id, { joinedAt: 1_700_000_000_000, icon: 'abc', features: [] });
+    const back = await event('guild_join', { info });
+    expect(back.leftAt).toBeNull();
+    expect(Date.parse(back.updatedAt)).toBeGreaterThan(Date.parse(left.updatedAt));
   });
 
   it('records joins with a full profile and keeps Discord text as data', async () => {
