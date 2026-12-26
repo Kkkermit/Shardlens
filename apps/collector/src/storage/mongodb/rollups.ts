@@ -522,7 +522,8 @@ async function toDo(m: Mongo, apps: string[], from: Date, end: Date): Promise<{ 
  *
  * Marks stay until the run that recomputed their minutes finishes, and the run marks each recent minute before it
  * changes it: a run that fails or dies leaves them for the next, which carries every group of those minutes up to its
- * hour and day. A mark raised again by a late event while the run works (`n`) stays.
+ * hour and day. One that fails marks all of them, as it may not have got to writing any. A mark raised again while the
+ * run works (`n`), by a late event or a run that overlaps it, stays.
  */
 async function recomputeMinutes(
   m: Mongo,
@@ -555,29 +556,40 @@ async function recomputeMinutes(
   const claimed = older.filter((d) => taken.has(d._id.bucket.getTime()));
   const recheck = new Set([...buckets, ...recent.map((d) => d._id.bucket.getTime())]);
 
-  const own = new Set(recent.filter((d) => d._id.appId === RUN_MARK).map((d) => d._id.bucket.getTime()));
+  /** The runs' marks this one takes away when it finishes, with the `n` it knows: those it found, and those it made. */
+  const own = new Map(recent.filter((d) => d._id.appId === RUN_MARK).map((d) => [d._id.bucket.getTime(), d.n]));
   const runMark = (bucket: number): DirtyBucketDoc['_id'] => ({ appId: RUN_MARK, bucket: new Date(bucket) });
   // Older minutes are recomputed because they are marked, and stay so until the end of the run.
   const mark: BeforeWrite = async (minutes) => {
     const unmarked = [...minutes].filter((b) => b >= recentFrom && !own.has(b));
     if (unmarked.length === 0) return;
-    await c.dirtyBuckets.bulkWrite(
+    const { upsertedIds } = await c.dirtyBuckets.bulkWrite(
       unmarked.map((b) => ({
-        updateOne: { filter: { _id: runMark(b) }, update: { $setOnInsert: { n: 0 } }, upsert: true },
+        updateOne: { filter: { _id: runMark(b) }, update: { $inc: { n: 1 } }, upsert: true },
       })),
       { ordered: false },
     );
-    for (const b of unmarked) own.add(b);
+    // One that was there by now is another run's, whose minute this one didn't carry up whole.
+    unmarked.forEach((b, i) => {
+      if (i in upsertedIds) own.set(b, 1);
+    });
   };
 
   // Newest first: what the dashboard shows now doesn't wait behind old history.
   const windows = mergeWindows([[recentFrom, end], ...buckets.map((b): [number, number] => [b, b + MINUTE])]).reverse();
-  for (const [from, to] of windows)
-    await recompute(m, from, to, now, apps, skipped, (b) => recheck.has(b), toDays, mark);
+  try {
+    for (const [from, to] of windows)
+      await recompute(m, from, to, now, apps, skipped, (b) => recheck.has(b), toDays, mark);
+  } catch (error) {
+    const minutes = new Set<number>();
+    for (let b = recentFrom; b < end; b += MINUTE) minutes.add(b);
+    await mark(minutes).catch(() => undefined);
+    throw error;
+  }
 
   const done = [
     ...claimed.map((d) => ({ deleteOne: { filter: { _id: d._id, n: d.n } } })),
-    ...[...own].map((b) => ({ deleteOne: { filter: { _id: runMark(b) } } })),
+    ...[...own].map(([b, n]) => ({ deleteOne: { filter: { _id: runMark(b), n } } })),
   ];
   if (done.length > 0) await c.dirtyBuckets.bulkWrite(done, { ordered: false });
   return windows.length;

@@ -98,7 +98,7 @@ export function shardSnapshot(shard: number, guildIds: readonly string[], shardC
   };
 }
 
-/** A round over every server starts at most this often: each server costs a REST call and a write. */
+/** A round over every server starts at most this often: each server costs a REST call, and a write if it changed. */
 const ROUND_MS = 60 * 60_000;
 
 /**

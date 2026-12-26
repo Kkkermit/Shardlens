@@ -63,11 +63,15 @@ function countWrite({ id, users, newUsers }: Count, final: boolean): AnyBulkWrit
 
 const countKey = (id: UniqueCountDoc['_id']) => `${id.grain}\0${id.startDay}\0${id.scope}\0${id.scopeKey}`;
 
+/** IDs per read. A count per server and period: those of the largest bots don't fit MongoDB's 16 MB for one command. */
+const READ_IDS = 10_000;
+
 /** The counts of an app that differ from what is stored: most are of days gone by, and never change again. */
 async function changedCounts(m: Mongo, counts: readonly Count[], final: boolean): Promise<Count[]> {
   const stored = new Map<string, UniqueCountDoc>();
-  for await (const doc of m.c.uniqueCounts.find({ _id: { $in: counts.map((c) => c.id) } })) {
-    stored.set(countKey(doc._id), doc);
+  for (let i = 0; i < counts.length; i += READ_IDS) {
+    const ids = counts.slice(i, i + READ_IDS).map((c) => c.id);
+    for await (const doc of m.c.uniqueCounts.find({ _id: { $in: ids } })) stored.set(countKey(doc._id), doc);
   }
   return counts.filter(({ id, users, newUsers = 0 }) => {
     const was = stored.get(countKey(id));

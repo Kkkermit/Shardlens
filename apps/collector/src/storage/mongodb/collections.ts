@@ -286,7 +286,7 @@ export interface RollupDoc {
 
 /**
  * A minute for the rollup job to recompute: one that late events arrived for, or (`appId` empty) one a rollup run
- * started on, marked until the run finishes so a run that dies partway is picked up by the next.
+ * is changing, marked until the run finishes so a run that dies partway is picked up by the next.
  */
 export interface DirtyBucketDoc {
   _id: { appId: string; bucket: Date };

@@ -186,6 +186,24 @@ describe('options', () => {
     release?.();
   });
 
+  it('sends the refreshed member count with every later profile of a server', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { client, collector, lens } = setup(
+      (url) => Response.json({ ...rawGuild(), ...(url.includes('with_counts') && { approximate_member_count: 1234 }) }),
+      { refreshGuildCounts: true, flushIntervalMs: 10_000 },
+    );
+    client.guilds.cache.set(GUILD_ID, Reflect.construct(Guild, [client, rawGuild()]) as Guild);
+    Object.assign(client, { isReady: () => true });
+    client.emit(Events.ClientReady, client as Client<true>);
+    // The refresh at 2 seconds, then the start-up profile at 10.
+    await vi.advanceTimersByTimeAsync(10_000);
+    const guild = client.guilds.cache.get(GUILD_ID) as Guild;
+    client.emit(Events.GuildUpdate, guild, guild);
+    await lens.flush();
+    const counts = collector.events('guild_update').map((e) => (e.info as { memberCount: number }).memberCount);
+    expect(counts).toEqual([1234, 1234, 1234]);
+  });
+
   it('sends gauges as often as gaugeIntervalMs says, from 10 seconds to an hour', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const gaugesEvery = (options: Partial<ShardlensOptions>) => {

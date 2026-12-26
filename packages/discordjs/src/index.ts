@@ -552,7 +552,7 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     const room = maxQueueSize / 2 - transport.stats().queueDepth;
     pacer.tick(Math.min(PROFILES_PER_TICK, room), (id) => {
       const guild = client.guilds.cache.get(id);
-      if (guild) enqueue(guildUpdate(guild), 1);
+      if (guild) enqueue(guildUpdate(guild, options.refreshGuildCounts), 1);
     });
   });
   if (exportingRest) every(flushTick, 'restExport', exportRecentRest);
@@ -581,8 +581,8 @@ function attach(client: Client, options: ShardlensOptions): Shardlens {
     : collector
       ? MONGODB_GAUGE_INTERVAL_MS
       : GAUGE_INTERVAL_MS;
-  // The dashboard and the "Shards not reporting" alert count a shard as down once its last ping is 2 minutes old, so
-  // with the other gauges further apart than a minute, pings go on their own once a minute.
+  // The dashboard counts a shard as down once its last ping is 2 minutes old, and the "Shards not reporting" alert no
+  // sooner, so with the other gauges further apart than a minute, pings go on their own once a minute.
   const pingsApart = gaugeIntervalMs > MINUTE_MS;
   if (!disabled.has('process')) {
     every(gaugeIntervalMs, 'gauges', () => enqueue(gaugeWindow(client, loop, !pingsApart), 0));

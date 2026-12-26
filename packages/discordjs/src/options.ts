@@ -107,8 +107,9 @@ export interface ShardlensOptions {
    * How often process and gateway gauges are sampled and sent: memory, event-loop delay, cache sizes, and each shard's
    * ping and server count. Default 30,000 ms, or 60,000 ms with `mongodb`; from 10,000 to 3,600,000. A longer interval
    * stores less: at 30 seconds a process with one shard writes 7 rows or documents a window, about 20,000 a day, kept
-   * 30 days. Above a minute, shard pings still go once a minute (1,440 a day per shard): the dashboard counts a
-   * shard as down once its last ping is 2 minutes old. To send no gauges, use `disable: ['process']`.
+   * 30 days, or as long as single events if that is fewer. Above a minute, shard pings still go once a minute (1,440 a
+   * day per shard): the dashboard counts a shard as down once its last ping is 2 minutes old. To send no gauges, use
+   * `disable: ['process']`.
    */
   gaugeIntervalMs?: number | undefined;
   /**

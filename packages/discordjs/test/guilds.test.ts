@@ -1,6 +1,6 @@
 import { Guild } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
-import { CountRefresher, guildUpdate } from '../src/guilds.js';
+import { CountRefresher } from '../src/guilds.js';
 import { GUILD_ID, makeDiscordClient, rawGuild } from './helpers.js';
 
 describe('refreshGuildCounts', () => {
@@ -55,14 +55,5 @@ describe('refreshGuildCounts', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('keeps the refreshed count when the server changes in some other way', async () => {
-    const { client } = makeDiscordClient(() => Response.json({ ...rawGuild(), approximate_member_count: 1234 }));
-    client.guilds.cache.set(GUILD_ID, Reflect.construct(Guild, [client, rawGuild()]) as Guild);
-    await new CountRefresher().next(client);
-    const guild = client.guilds.cache.get(GUILD_ID) as Guild;
-    expect(guildUpdate(guild, true)).toMatchObject({ info: { memberCount: 1234 } });
-    expect(guildUpdate(guild)).toMatchObject({ info: { memberCount: 42 } });
   });
 });
