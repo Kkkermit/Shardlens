@@ -160,6 +160,13 @@ export async function adminRoutes(app: FastifyInstance, deps: Deps, appState: Ap
     if (patch.mode !== undefined) changes.mode = patch.mode;
     if (patch.saltPeriod !== undefined) changes.saltPeriod = patch.saltPeriod;
     await deps.store.apps.update(admin.appId, changes);
+    if (changes.rawRetentionDays !== undefined) {
+      // Ingest takes events as old as the new setting allows from now on. Without a partition for their day, PostgreSQL
+      // refuses them until the hourly job adds it, which it also does when a busy table fails this.
+      await deps.store.jobs
+        .ensurePartitions(new Date())
+        .catch((error: unknown) => req.log.warn({ err: error }, 'partitions are added within the hour'));
+    }
     for (const [field, key] of Object.entries(SETTING_KEYS)) {
       const value = (patch as Record<string, unknown>)[field];
       if (value === undefined) continue;

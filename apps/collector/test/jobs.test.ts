@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Db } from '../src/db.js';
+import { runAlerts } from '../src/jobs/alerts.js';
 import { startJobs } from '../src/jobs/scheduler.js';
 import { PostgresStore } from '../src/storage/postgres/store.js';
+import type { Store } from '../src/storage/store.js';
 import { fakeClient } from './fake-pool.js';
 
 const silent = { info: () => undefined, error: () => undefined };
@@ -153,5 +155,23 @@ describe('job scheduler', () => {
     expect(clients).toHaveLength(2);
     await jobs.stop();
     expect(clients[1]?.released).toEqual([false]);
+  });
+});
+
+describe('alert rules', () => {
+  it('gives a shard two minutes to report, as pings can be a minute apart', async () => {
+    const windows: Record<string, number> = {};
+    const rule = (metric: string) => ({ appId: '1', metric, windowS: 60, comparator: '>', threshold: 0 });
+    const store = {
+      alerts: {
+        active: async () => [rule('stale_shards'), rule('error_rate')],
+        metricValue: async (_appId: string, metric: string, windowS: number) => {
+          windows[metric] = windowS;
+          return 0;
+        },
+      },
+    } as unknown as Store;
+    await runAlerts(store, { settingsKey: Buffer.alloc(32, 1).toString('base64'), dashboardUrl: undefined });
+    expect(windows).toEqual({ stale_shards: 120, error_rate: 60 });
   });
 });

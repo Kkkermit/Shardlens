@@ -878,23 +878,97 @@ describe('MongoStore', () => {
         await write([interaction(user(1), { command: 'stopped', ts })]);
         const target = m.c[stopsAt];
         const bulkWrite = target.bulkWrite.bind(target);
-        target.bulkWrite = (async () => {
-          throw new Error('connection lost');
-        }) as typeof target.bulkWrite;
-        try {
-          await expect(store.jobs.runRollups()).rejects.toThrow('connection lost');
-        } finally {
-          target.bulkWrite = bulkWrite;
-        }
+        // Never answered, so the run stops there without failing, as in a process that is killed.
+        await new Promise<void>((stopped) => {
+          target.bulkWrite = (() => {
+            target.bulkWrite = bulkWrite;
+            stopped();
+            return new Promise(() => undefined);
+          }) as typeof target.bulkWrite;
+          void store.jobs.runRollups();
+        });
         const filter = { metric: 'interactions', 'dims.command': 'stopped' };
         expect(await rollup('1m', filter)).toHaveLength(1);
         expect(await rollup('1d', filter)).toHaveLength(0);
+        // Only the minute the run changed is marked.
+        expect((await m.c.dirtyBuckets.find().toArray()).map((d) => d._id.bucket.getTime())).toEqual([minuteOf(ts)]);
         await store.jobs.runRollups(new Date(Date.now() + later));
         expect((await rollup('1h', filter))[0]?.count).toBe(1);
         expect((await rollup('1d', filter))[0]?.count).toBe(1);
         expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
       },
     );
+
+    it('catches up on minutes that runs failed to read, once those have left the recent window', async () => {
+      const now = Date.now();
+      await write([{ id: uuidv7(now - 1000), ts: now - 1000, type: 'custom', name: 'unread', props: {} }]);
+      const read = vi.spyOn(m.c.customEvents, 'aggregate').mockImplementation(() => {
+        throw new Error('took too long');
+      });
+      try {
+        await expect(store.jobs.runRollups(new Date(now))).rejects.toThrow('took too long');
+      } finally {
+        read.mockRestore();
+      }
+      await store.jobs.runRollups(new Date(now + 10 * MINUTE));
+      expect(await rollup('1d', { metric: 'custom.unread' })).toMatchObject([{ count: 1 }]);
+      expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
+    });
+
+    it('leaves the mark of a run that died to the next one, when another run overlapped it', async () => {
+      const gate = () => {
+        let open: () => void = () => undefined;
+        return { opened: new Promise<void>((resolve) => (open = resolve)), open: () => open() };
+      };
+      const [firstRead, firstGoes, secondBegan, secondGoes] = [gate(), gate(), gate(), gate()];
+      const ts = Date.now() - 1000;
+      const event = (name: string) => write([{ id: uuidv7(ts), ts, type: 'custom', name, props: {} }]);
+      await event('before');
+      const { customEvents, rollup1m } = m.c;
+      const find = rollup1m.find.bind(rollup1m);
+      const aggregate = customEvents.aggregate.bind(customEvents);
+      const spies: { mockRestore(): void }[] = [];
+      try {
+        // The first run has read the events, and stops after writing the minute, before its hour.
+        spies.push(
+          vi.spyOn(rollup1m, 'find').mockImplementation(((...args: Parameters<typeof find>) => ({
+            async *[Symbol.asyncIterator]() {
+              firstRead.open();
+              await firstGoes.opened;
+              yield* find(...args);
+            },
+          })) as never),
+          vi.spyOn(rollup1m, 'aggregate').mockImplementationOnce(() => {
+            throw new Error('connection lost');
+          }),
+        );
+        const first = store.jobs.runRollups();
+        first.catch(() => undefined);
+        await firstRead.opened;
+        // The second, of a new job leader, has read the marks and not yet the events.
+        spies.push(
+          vi.spyOn(customEvents, 'aggregate').mockImplementation(((...args: Parameters<typeof aggregate>) => ({
+            toArray: async () => {
+              secondBegan.open();
+              await secondGoes.opened;
+              return aggregate(...args).toArray();
+            },
+          })) as never),
+        );
+        const second = store.jobs.runRollups();
+        await secondBegan.opened;
+        firstGoes.open();
+        await expect(first).rejects.toThrow('connection lost');
+        await event('between');
+        secondGoes.open();
+        await second;
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+      await store.jobs.runRollups();
+      expect((await rollup('1d', {})).map((d) => d.metric).sort()).toEqual(['custom.before', 'custom.between']);
+      expect(await m.c.dirtyBuckets.countDocuments()).toBe(0);
+    });
 
     it('records the day a run without days left behind on the next run, when it stopped before recording it', async () => {
       const ts = Date.now() - 30_000;
@@ -1354,6 +1428,32 @@ describe('MongoStore', () => {
       expect(await store.salts.liveSecrets(APP)).toHaveLength(live.size);
     });
 
+    it('reads the counts of a bot in very many servers in parts, each small enough for one command', async () => {
+      await ensureSalt(store, APP, PERIOD);
+      const servers = 10_050;
+      const userHash = new Binary(randomBytes(16));
+      await m.c.uniques.insertMany(
+        Array.from({ length: servers }, (_, i) => ({
+          _id: { appId: APP, period: PERIOD, scope: 'guild', scopeKey: `${i}`, day: `${PERIOD}-01`, userHash },
+        })),
+      );
+      const read = vi.spyOn(m.c.uniqueCounts, 'find');
+      const written = vi.spyOn(m.c.uniqueCounts, 'bulkWrite');
+      try {
+        await store.jobs.runUniques(APP);
+        const stored = await m.c.uniqueCounts.countDocuments();
+        expect(stored).toBeGreaterThanOrEqual(servers);
+        const asked = read.mock.calls.map(([filter]) => (filter as { _id: { $in: unknown[] } })._id.$in.length);
+        expect(Math.max(...asked)).toBeLessThanOrEqual(10_000);
+        written.mockClear();
+        await store.jobs.runUniques(APP);
+        expect(written).not.toHaveBeenCalled();
+      } finally {
+        read.mockRestore();
+        written.mockRestore();
+      }
+    });
+
     it('keeps a salt once stored, whoever stores it first', async () => {
       const salt = (secret: Buffer) => ({
         period: '2030-01',
@@ -1408,6 +1508,13 @@ describe('MongoStore', () => {
             value: 1,
           })),
         ),
+      );
+      // Never kept longer than the app's single events.
+      await m.c.gauges.insertMany(
+        [1, 10].map((days) => ({
+          _id: { appId: SHORT, name: 'memory.rss_bytes', shard: -1, instance: 'a', ts: ago(days) },
+          value: 1,
+        })),
       );
       const rollupDoc = (bucket: Date, metric: string) => ({
         _id: new Binary(randomBytes(32)),
@@ -1471,7 +1578,8 @@ describe('MongoStore', () => {
       expect(await names(APP)).toEqual(['kept_10', 'kept_50']);
       expect(await names(SHORT)).toEqual(['kept_1']);
       expect((await m.c.auditLog.find().toArray()).map((d) => d.ts.getTime())).toEqual([ago(1).getTime()]);
-      expect(await m.c.gauges.countDocuments()).toBe(2);
+      expect(await m.c.gauges.countDocuments({ '_id.appId': APP })).toBe(2);
+      expect((await m.c.gauges.find({ '_id.appId': SHORT }).toArray()).map((d) => d._id.ts)).toEqual([ago(1)]);
       expect((await m.c.rollup1m.find().toArray()).map((d) => d.bucket.getTime())).toEqual([ago(1).getTime()]);
       expect((await m.c.rollup1h.find().toArray()).map((d) => d.bucket.getTime())).toEqual([ago(30).getTime()]);
       expect(await m.c.rollup1d.countDocuments()).toBe(1);
@@ -1559,7 +1667,7 @@ describe('MongoStore', () => {
           flush(300).map((e, index) => ({ index, event: Event.parse(e) })),
         ),
       );
-      expect(small.sort()).toEqual(['insert', 'insert', 'insert', 'insert', 'insert', 'update', 'update', 'update']);
+      expect(small.sort()).toEqual(['insert', 'insert', 'insert', 'insert', 'update', 'update', 'update']);
       expect(large).toHaveLength(small.length);
     });
 
@@ -1585,7 +1693,23 @@ describe('MongoStore', () => {
       const run = await sent((s) => s.jobs.runRollups(new Date()));
       expect(run.length).toBeLessThanOrEqual(30);
       const quiet = await sent((s) => s.jobs.runUniques());
-      expect(quiet.length).toBeLessThanOrEqual(1 + 4 * 2);
+      expect(quiet.length).toBeLessThanOrEqual(1 + 5 * 2);
+    });
+
+    it('writes no count of unique users and no mark of a minute when a run finds nothing changed', async () => {
+      const period = periodLabel('month', new Date());
+      await ensureSalt(store, APP, period);
+      await write(flush(5));
+      const now = new Date();
+      await store.jobs.runRollups(now);
+      await store.jobs.runUniques();
+      const again = await sent(async (s) => {
+        await s.jobs.runRollups(now);
+        await s.jobs.runUniques();
+      });
+      expect(again.filter((name) => name === 'update' || name === 'insert' || name === 'delete')).toEqual([]);
+      await write([interaction(user(99), { command: 'new' })]);
+      expect(await sent((s) => s.jobs.runUniques())).toContain('update');
     });
 
     it('sends two commands and writes nothing on a run while the bot is quiet', async () => {

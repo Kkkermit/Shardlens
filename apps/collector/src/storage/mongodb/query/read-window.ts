@@ -1,5 +1,5 @@
 import type { Collection } from 'mongodb';
-import { ACCEPT_BACK_DAYS } from '../../retention.js';
+import { ACCEPT_BACK_DAYS, gaugeDays } from '../../retention.js';
 import type { RollupDoc } from '../collections.js';
 import type { Mongo } from '../connect.js';
 
@@ -25,6 +25,15 @@ export function rollupSource(
 
 /** Where reading single events starts: they are kept for the app's raw retention, and the answer says from when. */
 export async function rawFrom(m: Mongo, appId: string, from: Date, now: Date): Promise<Date> {
+  return new Date(Math.max(from.getTime(), now.getTime() - (await rawDays(m, appId)) * DAY));
+}
+
+/** As `rawFrom`, for gauges. */
+export async function gaugesFrom(m: Mongo, appId: string, from: Date, now: Date): Promise<Date> {
+  return new Date(Math.max(from.getTime(), now.getTime() - gaugeDays(await rawDays(m, appId)) * DAY));
+}
+
+async function rawDays(m: Mongo, appId: string): Promise<number> {
   const app = await m.c.apps.findOne({ _id: appId }, { projection: { rawRetentionDays: 1 } });
-  return new Date(Math.max(from.getTime(), now.getTime() - (app?.rawRetentionDays ?? ACCEPT_BACK_DAYS) * DAY));
+  return app?.rawRetentionDays ?? ACCEPT_BACK_DAYS;
 }

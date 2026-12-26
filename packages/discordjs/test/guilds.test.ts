@@ -1,5 +1,5 @@
 import { Guild } from 'discord.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CountRefresher } from '../src/guilds.js';
 import { GUILD_ID, makeDiscordClient, rawGuild } from './helpers.js';
 
@@ -25,5 +25,35 @@ describe('refreshGuildCounts', () => {
     expect(event).toMatchObject({ type: 'guild_update', info: { guild: GUILD_ID, memberCount: 1234 } });
     expect(JSON.stringify(event)).not.toContain('987654321987');
     client.removeAllListeners();
+  });
+
+  it('goes over the servers once an hour, not all day', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      const urls: string[] = [];
+      const { client } = makeDiscordClient((url) => {
+        urls.push(url);
+        return Response.json({ ...rawGuild({ id: /guilds\/(\d+)/.exec(url)?.[1] }), approximate_member_count: 7 });
+      });
+      const refresher = new CountRefresher();
+      // No server yet, as while a shard is still starting: that doesn't use the hour up.
+      expect(await refresher.next(client)).toBeUndefined();
+      const ids = [GUILD_ID, '112233445566778900'];
+      for (const id of ids) client.guilds.cache.set(id, Reflect.construct(Guild, [client, rawGuild({ id })]) as Guild);
+      const round = async () => {
+        for (let i = 0; i < 5; i++) await refresher.next(client);
+      };
+      await round();
+      expect(urls).toHaveLength(2);
+      vi.advanceTimersByTime(59 * 60_000);
+      await round();
+      expect(urls).toHaveLength(2);
+      vi.advanceTimersByTime(60_000);
+      await round();
+      expect(urls).toHaveLength(4);
+      for (const id of ids) expect(urls.filter((url) => url.includes(id))).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -208,6 +208,22 @@ describe.runIf(onPostgres)('partitions', () => {
     }
   });
 
+  it('keeps gauges 30 days, or as long as single events when those go sooner', async () => {
+    const at = new Date(Date.now() + 800 * DAY);
+    const oldest = async (rawDays: number) => {
+      await ensurePartitions(h.db, at, { rawDays, auditDays: 1 });
+      const names = await h.db.query<{ name: string }>(
+        `SELECT min(relname) AS name FROM pg_class WHERE relname ~ '^gauges_[0-9]{8}$' AND relname > $1`,
+        [`gauges_${new Date(Date.now() + 700 * DAY).toISOString().slice(0, 10).replace(/-/g, '')}`],
+      );
+      const d = names.rows[0]?.name.slice('gauges_'.length) ?? '';
+      const day = Date.parse(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`);
+      return Math.round((Date.parse(at.toISOString().slice(0, 10)) - day) / DAY);
+    };
+    const short = await oldest(14);
+    expect(await oldest(35)).toBe(short + 16);
+  });
+
   it('gives up creating a partition behind a long query instead of holding ingest up', async () => {
     const reader = await h.db.connect();
     await reader.query('BEGIN');

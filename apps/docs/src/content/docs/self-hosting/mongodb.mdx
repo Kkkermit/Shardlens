@@ -163,7 +163,7 @@ The free tier allows 512 MB of storage, counted uncompressed with indexes, and 1
 
 | The bot                             | Operations a minute | A second |
 | ----------------------------------- | ------------------- | -------- |
-| Idle                                | about 15 to 20      | 0.3      |
+| Idle                                | about 11            | 0.2      |
 | 10 commands a minute (14,000 a day) | about 130           | 2.2      |
 | 60 commands a minute                | about 300           | 5        |
 
@@ -177,7 +177,7 @@ in 15 servers, 100 users) stored:
 
 | What              | Each day | Kept                        | Takes                       |
 | ----------------- | -------- | --------------------------- | --------------------------- |
-| Gauges, one shard | 1.5 MB   | 30 days                     | 46 MB                       |
+| Gauges, one shard | 1.5 MB   | 30 days, or what you choose if fewer | 46 MB                       |
 | Commands          | 0.5 MB   | 35 days, or what you choose | 19 MB                       |
 | REST calls        | 0.4 MB   | 35 days, or what you choose | 15 MB                       |
 | Unique users      | 0.3 MB   | until their salt is deleted | up to 11 MB                 |
@@ -193,15 +193,15 @@ servers stores less, and one in many more servers more. A bot with no commands s
 To store less:
 
 - Keep single events for [fewer days](#keep-fewer-days).
-- Sample gauges less often: `gaugeIntervalMs: 300_000` (every 5 minutes) takes them from 46 MB to about 21 MB. Shard
-  pings still go every 30 seconds, as the dashboard counts a shard as down once its last ping is 2 minutes old.
+- Sample gauges less often: `gaugeIntervalMs: 300_000` (every 5 minutes) takes them from 46 MB to about 15 MB. Shard
+  pings still go once a minute, as the dashboard counts a shard as down once its last ping is 2 minutes old.
   `disable: ['process']` sends none, and the dashboard's Reliability page then has no memory or ping.
 - Past that, move to a paid tier, or to the [standalone collector](../docker-compose/) on PostgreSQL.
 
 ### Keep fewer days
 
-Single events are kept 35 days by default. Fewer days take less space, and the daily job has fewer to delete. Choose
-the number in your bot's code, 7 to 90:
+Single events are kept 35 days by default. Fewer days take less space, and the daily job has fewer to delete. Gauges are
+kept 30 days, or as long as single events if that is fewer. Choose the number in your bot's code, 7 to 90:
 
 <Code code={mongodbRetention} lang="ts" title="bot.ts" mark={10} />
 
@@ -211,8 +211,9 @@ until the bot next starts. Give every process the same number, or leave it out t
 collector image takes the same setting as `SHARDLENS_RAW_RETENTION_DAYS`.
 
 What it trades: charts by hour and day are kept regardless, so long-range charts and totals don't change. Command and
-server details, funnels and retention cohorts read single events, so they reach back only as far as single events are
-kept. Events that arrive older than that (from a long outage) are refused.
+server details, funnels and retention cohorts read single events, and
+[`gauge` queries](../../guides/your-own-dashboard/) read gauges (memory, ping), so they reach back only as far as those
+are kept. Events that arrive older than that (from a long outage) are refused.
 
 ## Compared with the other setups
 

@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Event } from '@shardlens/schema';
 import { Binary, type Collection, type Document, type OptionalUnlessRequiredId, UUID } from 'mongodb';
 import { COMMAND_SCOPE, INSTALL, KIND, MEMBER_TIER, OUTCOME, parseUserHash } from '../../../ingest/codes.js';
+import { hasInvalid } from '../../../ingest/rest-window.js';
 import { ServerActivity } from '../../../ingest/server-activity.js';
 import type { StoredUniques } from '../../../ingest/stored-uniques.js';
 import { LATE_MS } from '../../rollup-windows.js';
@@ -24,11 +26,13 @@ import type {
 } from '../collections.js';
 import type { Mongo } from '../connect.js';
 import { isDuplicateKey } from '../duplicate-key.js';
+import { idPrefix } from '../query/id-prefix.js';
 import { uniqueId } from '../uniques.js';
 import { compact, insertNew, refusedInput } from '../writes.js';
 import { applyGuildEvents, type GuildEvent, recordCommandActivity } from './guilds.js';
 import { applySnapshot } from './snapshots.js';
 
+const DAY = 86_400_000;
 const minute = (ts: number) => Math.floor(ts / 60_000) * 60_000;
 
 /** PostgreSQL keeps weights as `real`: rounded the same, sums and histogram weights come out the same. */
@@ -144,6 +148,8 @@ async function writeEvents(
   const errors: InteractionErrorDoc[] = [];
   const restCalls: RestCallDoc[] = [];
   const restInvalid: RestInvalidDoc[] = [];
+  /** The first `restCalls` position of each window without a `restInvalid` document: stored now, the window is new. */
+  const windowStarts: number[] = [];
   const rateLimits: RateLimitDoc[] = [];
   const custom: CustomEventDoc[] = [];
   const customIds: string[] = [];
@@ -323,6 +329,9 @@ async function writeEvents(
       case 'rest_window': {
         markLate(e.ts);
         const eventId = new UUID(e.id);
+        if (hasInvalid(e.invalid)) restInvalid.push({ _id: eventId, ts, appId, ...e.invalid });
+        else if (e.rows.length > 0) windowStarts.push(restCalls.length);
+        else singleRowEvents++;
         e.rows.forEach((r, row) => {
           restCalls.push({
             _id: { eventId, row },
@@ -337,7 +346,6 @@ async function writeEvents(
             weight: weight(e.weight),
           });
         });
-        restInvalid.push({ _id: eventId, ts, appId, ...e.invalid });
         break;
       }
       case 'rate_limit':
@@ -490,7 +498,12 @@ async function writeEvents(
     })(),
     insertNew(c.auditLog, audit),
     counted(c.interactionErrors, errors),
-    insertNew(c.restCalls, restCalls),
+    (async () => {
+      const fresh = await insertNew(c.restCalls, restCalls);
+      const windows = windowStarts.filter((i) => fresh.has(i)).length;
+      result.accepted += windows;
+      result.duplicates += windowStarts.length - windows;
+    })(),
     counted(c.restInvalid, restInvalid),
     counted(c.rateLimits, rateLimits),
     counted(c.customEvents, custom, (i) => freshCustom.push(i)),
@@ -651,9 +664,17 @@ async function applyRegistry(
 ) {
   // A command listed twice: the last one wins.
   const commands = [...new Map(listed.map((cmd) => [cmd.id, cmd])).values()];
-  if (commands.length > 0) {
+  const registered = await m.c.commandRegistry.find(idPrefix({ appId }, 'commandId')).toArray();
+  const stored = new Map(registered.map((doc) => [doc._id.commandId, doc]));
+  // Listed every hour: a command that hasn't changed is written once a day, for `lastSeen`.
+  const due = commands.filter((cmd) => {
+    const was = stored.get(cmd.id);
+    if (!was || now.getTime() - was.lastSeen.getTime() >= DAY) return true;
+    return !isDeepStrictEqual([was.name, was.type, was.subcommands], [cmd.name, cmd.type, cmd.subcommands]);
+  });
+  if (due.length > 0) {
     await m.c.commandRegistry.bulkWrite(
-      commands.map((cmd) => ({
+      due.map((cmd) => ({
         updateOne: {
           filter: { _id: { appId, commandId: cmd.id } },
           update: {
@@ -667,11 +688,9 @@ async function applyRegistry(
     );
   }
   // The registry lists global commands; drop global ones that were unregistered.
-  await m.c.commandRegistry.deleteMany({
-    '_id.appId': appId,
-    guildId: { $exists: false },
-    '_id.commandId': { $nin: commands.filter((cmd) => !cmd.guild).map((cmd) => cmd.id) },
-  });
+  const global = new Set(commands.filter((cmd) => !cmd.guild).map((cmd) => cmd.id));
+  const gone = registered.filter((doc) => doc.guildId === undefined && !global.has(doc._id.commandId));
+  if (gone.length > 0) await m.c.commandRegistry.deleteMany({ _id: { $in: gone.map((doc) => doc._id) } });
 }
 
 async function applyAppInfo(m: Mongo, ctx: IngestContext, e: Extract<Event, { type: 'app_info' }>) {

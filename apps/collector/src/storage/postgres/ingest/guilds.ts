@@ -2,13 +2,28 @@ import type { GuildInfo } from '@shardlens/schema';
 import { insertRows, type Tx } from '../../../db.js';
 import { GUILD_EVENT } from '../../../ingest/codes.js';
 
-const PROFILE_COLUMNS = `name = EXCLUDED.name, icon = EXCLUDED.icon, member_count = EXCLUDED.member_count,
-  large = EXCLUDED.large, preferred_locale = EXCLUDED.preferred_locale, features = EXCLUDED.features,
-  premium_tier = EXCLUDED.premium_tier, boosts = EXCLUDED.boosts, verification_level = EXCLUDED.verification_level,
-  nsfw_level = EXCLUDED.nsfw_level, mfa_level = EXCLUDED.mfa_level, created_at = EXCLUDED.created_at,
-  shard = EXCLUDED.shard, channel_counts = EXCLUDED.channel_counts, role_count = EXCLUDED.role_count,
-  emoji_count = EXCLUDED.emoji_count, sticker_count = EXCLUDED.sticker_count, bot_permissions = EXCLUDED.bot_permissions,
-  updated_at = now()`;
+const PROFILE = [
+  'name',
+  'icon',
+  'member_count',
+  'large',
+  'preferred_locale',
+  'features',
+  'premium_tier',
+  'boosts',
+  'verification_level',
+  'nsfw_level',
+  'mfa_level',
+  'created_at',
+  'shard',
+  'channel_counts',
+  'role_count',
+  'emoji_count',
+  'sticker_count',
+  'bot_permissions',
+];
+const PROFILE_COLUMNS = `${PROFILE.map((column) => `${column} = EXCLUDED.${column}`).join(', ')}, updated_at = now()`;
+const profileOf = (row: string) => PROFILE.map((column) => `${row}.${column}`).join(', ');
 
 function profileValues(appId: string, info: GuildInfo, joinedAt: Date): unknown[] {
   return [
@@ -82,7 +97,11 @@ export async function applyGuildUpdate(tx: Tx, appId: string, info: GuildInfo) {
     `${PROFILE_INSERT} true) ON CONFLICT (app_id, guild_id) DO UPDATE SET ${PROFILE_COLUMNS},
        size_at_join = coalesce(guilds.size_at_join, EXCLUDED.size_at_join),
        -- Servers imported by the first snapshot only know the snapshot time; the profile has Discord's join time.
-       joined_at = CASE WHEN guilds.baseline THEN EXCLUDED.joined_at ELSE guilds.joined_at END`,
+       joined_at = CASE WHEN guilds.baseline THEN EXCLUDED.joined_at ELSE guilds.joined_at END
+     -- A profile sent again as it was writes no new row version.
+     WHERE (${profileOf('guilds')}) IS DISTINCT FROM (${profileOf('EXCLUDED')})
+        OR guilds.size_at_join IS NULL
+        OR (guilds.baseline AND guilds.joined_at IS DISTINCT FROM EXCLUDED.joined_at)`,
     profileValues(appId, info, new Date(info.joinedAt)),
   );
 }

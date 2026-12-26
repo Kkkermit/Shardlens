@@ -5,7 +5,7 @@ import type { Spec } from '../../../query/spec.js';
 import type { QueryAnswer, QueryStorage } from '../../store.js';
 import type { Mongo } from '../connect.js';
 import { ACK_WEIGHTS, ackQuantile } from '../histogram.js';
-import { rawFrom, rollupSource } from './read-window.js';
+import { gaugesFrom, rawFrom, rollupSource } from './read-window.js';
 import {
   type CountsByWeight,
   countWhenRan,
@@ -93,7 +93,7 @@ function healthOf(m: Mongo, field: string): Document[] {
   ];
 }
 
-async function gauge(m: Mongo, appId: string, spec: Spec<'gauge'>): Promise<QueryAnswer<'gauge'>> {
+async function gauge(m: Mongo, appId: string, spec: Spec<'gauge'>, now: Date): Promise<QueryAnswer<'gauge'>> {
   const from = new Date(spec.range.from);
   const to = new Date(spec.range.to);
   if (spec.interval === 'minute' && to.getTime() - from.getTime() > 2 * DAY) {
@@ -102,8 +102,9 @@ async function gauge(m: Mongo, appId: string, spec: Spec<'gauge'>): Promise<Quer
   // Every shard and process reports its own samples. They are combined minute by minute (added up, or averaged for
   // a latency) before the minutes are averaged into the interval, keeping one process per slot in each minute.
   const additive = ADDITIVE_GAUGES.has(spec.name);
+  const start = await gaugesFrom(m, appId, from, now);
   const samples = (shard: Document) => ({
-    $match: { '_id.appId': appId, '_id.name': spec.name, '_id.ts': { $gte: from, $lt: to }, '_id.shard': shard },
+    $match: { '_id.appId': appId, '_id.name': spec.name, '_id.ts': { $gte: start, $lt: to }, '_id.shard': shard },
   });
   const perSource = {
     $group: {
@@ -498,7 +499,7 @@ async function reliability(
 
 export function mongoHealthQueries(m: Mongo): Pick<QueryStorage, 'gauge' | 'bursts' | 'reliability'> {
   return {
-    gauge: (appId, spec) => gauge(m, appId, spec),
+    gauge: (appId, spec, now) => gauge(m, appId, spec, now),
     bursts: (appId, spec, now) => bursts(m, appId, spec, now),
     reliability: (appId, spec, now) => reliability(m, appId, spec.range, now),
   };

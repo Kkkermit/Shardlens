@@ -25,8 +25,12 @@ function botPermissions(g: Guild): string {
   }
 }
 
-/** Server profile from the discord.js cache (Guilds intent only). Nothing in it identifies a person. */
-function guildInfo(g: Guild): GuildInfo {
+/**
+ * Server profile from the discord.js cache (Guilds intent only). Nothing in it identifies a person. `approximate`:
+ * the member count is Discord's approximate one, once fetched, as without the GuildMembers intent the cached count
+ * stays as it was when the bot started.
+ */
+function guildInfo(g: Guild, approximate = false): GuildInfo {
   const channelCounts: Record<string, number> = {};
   for (const c of g.channels.cache.values()) {
     const key = String(c.type);
@@ -37,7 +41,7 @@ function guildInfo(g: Guild): GuildInfo {
     guild: g.id,
     name: cutText(redactSecrets(String(g.name ?? '')), 100),
     icon: g.icon ? g.icon.slice(0, 64) : null,
-    memberCount: clampedInt(g.memberCount) ?? 0,
+    memberCount: (approximate ? clampedInt(g.approximateMemberCount) : undefined) ?? clampedInt(g.memberCount) ?? 0,
     large: Boolean(g.large),
     preferredLocale: String(g.preferredLocale ?? 'en-US').slice(0, 10),
     features: [...(g.features ?? [])].map((f) => String(f).slice(0, 64)).slice(0, 64),
@@ -62,8 +66,8 @@ export function guildJoin(g: Guild): EventInput {
   return { id: uuidv7(), ts: Date.now(), type: 'guild_join', info: guildInfo(g), detectedAtStartup: false };
 }
 
-export function guildUpdate(g: Guild): EventInput {
-  return { id: uuidv7(), ts: Date.now(), type: 'guild_update', info: guildInfo(g) };
+export function guildUpdate(g: Guild, approximate = false): EventInput {
+  return { id: uuidv7(), ts: Date.now(), type: 'guild_update', info: guildInfo(g, approximate) };
 }
 
 export function guildLeave(guildId: string): EventInput {
@@ -94,24 +98,25 @@ export function shardSnapshot(shard: number, guildIds: readonly string[], shardC
   };
 }
 
+/** A round over every server starts at most this often: each server costs a REST call, and a write if it changed. */
+const ROUND_MS = 60 * 60_000;
+
 /**
- * `refreshGuildCounts`: one server per call, round robin, through `guild.fetch()`. Only the approximate member count
- * is used; presence counts are never read.
+ * `refreshGuildCounts`: one server per call, round robin, through `guild.fetch()`, and nothing between a round's last
+ * server and the next round. Only the approximate member count is used; presence counts are never read.
  */
 export class CountRefresher {
   #queue: string[] = [];
+  #nextRound = 0;
 
   async next(client: Client): Promise<EventInput | undefined> {
-    if (this.#queue.length === 0) this.#queue = [...client.guilds.cache.keys()];
+    if (this.#queue.length === 0 && performance.now() >= this.#nextRound) {
+      this.#queue = [...client.guilds.cache.keys()];
+      if (this.#queue.length > 0) this.#nextRound = performance.now() + ROUND_MS;
+    }
     while (this.#queue.length > 0) {
-      const id = this.#queue.shift() as string;
-      const guild = client.guilds.cache.get(id);
-      if (!guild?.available) continue;
-      const fresh = await guild.fetch();
-      const event = guildUpdate(fresh);
-      const approx = clampedInt(fresh.approximateMemberCount);
-      if (event.type === 'guild_update' && approx !== undefined) event.info.memberCount = approx;
-      return event;
+      const guild = client.guilds.cache.get(this.#queue.shift() as string);
+      if (guild?.available) return guildUpdate(await guild.fetch(), true);
     }
     return undefined;
   }

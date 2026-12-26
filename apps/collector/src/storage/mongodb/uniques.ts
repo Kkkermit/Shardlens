@@ -37,16 +37,18 @@ const countId = (
 
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
+/** A count as computed. Only day counts carry new users. */
+interface Count {
+  id: UniqueCountDoc['_id'];
+  users: number;
+  newUsers?: number;
+}
+
 /**
  * Writes a count unless it is final: the filter then matches nothing, and the insert the upsert falls back to is
- * refused as a duplicate. Only day counts carry new users.
+ * refused as a duplicate.
  */
-function countWrite(
-  id: UniqueCountDoc['_id'],
-  final: boolean,
-  users: number,
-  newUsers?: number,
-): AnyBulkWriteOperation<UniqueCountDoc> {
+function countWrite({ id, users, newUsers }: Count, final: boolean): AnyBulkWriteOperation<UniqueCountDoc> {
   return {
     updateOne: {
       filter: { _id: id, final: { $ne: true } },
@@ -57,6 +59,24 @@ function countWrite(
       upsert: true,
     },
   };
+}
+
+const countKey = (id: UniqueCountDoc['_id']) => `${id.grain}\0${id.startDay}\0${id.scope}\0${id.scopeKey}`;
+
+/** IDs per read. A count per server and period: those of the largest bots don't fit MongoDB's 16 MB for one command. */
+const READ_IDS = 10_000;
+
+/** The counts of an app that differ from what is stored: most are of days gone by, and never change again. */
+async function changedCounts(m: Mongo, counts: readonly Count[], final: boolean): Promise<Count[]> {
+  const stored = new Map<string, UniqueCountDoc>();
+  for (let i = 0; i < counts.length; i += READ_IDS) {
+    const ids = counts.slice(i, i + READ_IDS).map((c) => c.id);
+    for await (const doc of m.c.uniqueCounts.find({ _id: { $in: ids } })) stored.set(countKey(doc._id), doc);
+  }
+  return counts.filter(({ id, users, newUsers = 0 }) => {
+    const was = stored.get(countKey(id));
+    return !was || (!was.final && (was.users !== users || was.newUsers !== newUsers || was.final !== final));
+  });
 }
 
 /** The scopes counted for the whole period: older versions also wrote `locale` and `install`, which nothing reads. */
@@ -136,16 +156,25 @@ export async function runUniques(m: Mongo, appId?: string, onlyPeriod?: string, 
         .toArray(),
     ]);
     const start = isoDay(bounds.start);
-    const ops = [
-      ...days.map((r) => countWrite(countId(salt.appId, 'day', r._id.d, r._id.s, r._id.k), final, r.users, r.newUsers)),
-      ...weeks.map((r) =>
-        countWrite(countId(salt.appId, 'week', isoDay(r._id.w.getTime()), 'global', r._id.k), final, r.users),
-      ),
-      ...whole.map((r) => countWrite(countId(salt.appId, 'month', start, r._id.s, r._id.k), final, r.users)),
+    const counts: Count[] = [
+      ...days.map(({ _id: { s, k, d }, users, newUsers }) => ({
+        id: countId(salt.appId, 'day', d, s, k),
+        users,
+        newUsers,
+      })),
+      ...weeks.map((r) => ({
+        id: countId(salt.appId, 'week', isoDay(r._id.w.getTime()), 'global', r._id.k),
+        users: r.users,
+      })),
+      ...whole.map((r) => ({ id: countId(salt.appId, 'month', start, r._id.s, r._id.k), users: r.users })),
     ];
-    if (ops.length === 0) continue;
+    const changed = await changedCounts(m, counts, final);
+    if (changed.length === 0) continue;
     try {
-      await c.uniqueCounts.bulkWrite(ops, { ordered: false });
+      await c.uniqueCounts.bulkWrite(
+        changed.map((count) => countWrite(count, final)),
+        { ordered: false },
+      );
     } catch (error) {
       // Final counts refusing their rewrite.
       if (!isDuplicateKey(error)) throw error;

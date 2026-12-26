@@ -58,6 +58,18 @@ use from 1.1), so set it back to `true` there.
 - **The SDK** sends REST calls and its health to the collector once a minute (exporters still get REST calls at every
   flush), and gauges every 30 seconds, or every minute with `mongodb`, unless `gaugeIntervalMs` says otherwise.
 
+## From 1.4 to 1.5
+
+Nothing to set up. An idle bot asks far less of its database, and four things behave differently:
+
+- **Gauges** (memory, ping, caches, and Discord's approximate server and install counts by day) are kept no longer than
+  single events. If you keep those for fewer than 30 days, the first daily job after the upgrade deletes the older
+  gauges. Without that setting they are still kept 30 days.
+- **`refreshGuildCounts`** goes over the servers once an hour, instead of starting again as soon as it is through.
+- **Shard pings** go once a minute, not every 30 seconds, when `gaugeIntervalMs` is above a minute.
+- **A server's `updatedAt`** in the API is when its profile last changed, or the bot last joined or left, no longer when
+  the profile was last sent.
+
 ## From 1.0 to 1.1
 
 - **Dashboard sessions opened with a read key end**, because a session now remembers its key (revoking the key ends

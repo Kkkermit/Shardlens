@@ -365,6 +365,27 @@ describe('raw retention set by the configuration', () => {
     expect((await save({ rawRetentionDays: 35 })).statusCode).toBe(200);
   });
 
+  it('takes and shows gauges as old as it allows, from the moment it is saved', async () => {
+    const ts = Date.now() - 20 * 86_400_000;
+    const old = { id: uuidv7(ts), ts, type: 'gauge_window', gauges: [{ name: 'memory.rss_bytes', value: 7 }] };
+    const range = { from: new Date(ts - 86_400_000).toISOString(), to: new Date().toISOString() };
+    const points = async () =>
+      (await query(h.app, { kind: 'gauge', name: 'memory.rss_bytes', range, interval: 'day' })).json().points.length;
+    try {
+      await save({ rawRetentionDays: 7 });
+      await h.store.jobs.runRetention(new Date());
+      expect((await ingest(h.app, envelope([old]))).json()).toMatchObject({ rejected: [{ reason: 'too_old' }] });
+      await save({ rawRetentionDays: 90 });
+      expect((await ingest(h.app, envelope([old]))).json()).toMatchObject({ accepted: 1, rejected: [] });
+      expect(await points()).toBe(1);
+      // PostgreSQL still holds the day until its daily job, and for as long as another app in the database keeps it.
+      await save({ rawRetentionDays: 7 });
+      expect(await points()).toBe(0);
+    } finally {
+      await save({ rawRetentionDays: 35 });
+    }
+  });
+
   it('keeps the number the collector was configured with, whatever Settings asks for', async () => {
     h.config.rawRetentionDays = 14;
     await h.store.apps.update(APP_ID, { rawRetentionDays: 14 });

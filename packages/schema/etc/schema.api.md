@@ -1639,7 +1639,7 @@ export const RETENTION: {
     readonly hash: "In unique-user counts until the salt for its period is destroyed (period end + 7 days); raw rows expire after 35 days (configurable 7–90)";
     readonly guild: "While the bot is installed, plus 90 days after it leaves";
     readonly registry: "While the command stays registered";
-    readonly gauge: "30 days as sent (every 30 seconds for process gauges, or as `gaugeIntervalMs` sets), then deleted";
+    readonly gauge: "30 days as sent (every 30 seconds for process gauges, or as `gaugeIntervalMs` sets), or as long as raw rows when that is shorter, then deleted";
     readonly latest: "Latest value only";
     readonly history: "No automatic expiry. A user hash in it can no longer be linked to anyone once its salt is destroyed";
 };

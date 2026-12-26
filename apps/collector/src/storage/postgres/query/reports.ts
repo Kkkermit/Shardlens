@@ -1,7 +1,7 @@
 import type { Db } from '../../../db.js';
 import { INTERACTIONS_ONLY_SQL } from '../../../ingest/codes.js';
 import { gaugeSamples } from './gauge-samples.js';
-import { rawFrom, rollupSource } from './rollup-source.js';
+import { gaugesFrom, rawFrom, rollupSource } from './rollup-source.js';
 import { countWhenRan, share } from './totals-sql.js';
 
 /**
@@ -176,9 +176,16 @@ export async function premium(db: Db, appId: string, range: { from: string; to: 
 }
 
 /** User installs and uninstalls (webhook events) and Discord's approximate counts. */
-export async function installs(db: Db, appId: string, range: { from: string; to: string }, timezone: string) {
+export async function installs(
+  db: Db,
+  appId: string,
+  range: { from: string; to: string },
+  timezone: string,
+  now: Date,
+) {
   const from = new Date(range.from);
   const to = new Date(range.to);
+  const gaugesStart = await gaugesFrom(db, appId, from, now);
   const [daily, scopes, approx, status] = await Promise.all([
     db.query(
       `SELECT to_char(date_trunc('day', ts AT TIME ZONE $4), 'YYYY-MM-DD') AS day,
@@ -197,7 +204,7 @@ export async function installs(db: Db, appId: string, range: { from: string; to:
     db.query(
       `SELECT to_char(date_trunc('day', ts), 'YYYY-MM-DD') AS day, max(value)::float8 AS value FROM gauges
         WHERE app_id = $1 AND name = 'app.approx_user_installs' AND ts >= $2 AND ts < $3 GROUP BY 1 ORDER BY 1`,
-      [appId, from, to],
+      [appId, gaugesStart, to],
     ),
     db.query<{ status: number | null }>('SELECT event_webhooks_status AS status FROM app_info WHERE app_id = $1', [
       appId,

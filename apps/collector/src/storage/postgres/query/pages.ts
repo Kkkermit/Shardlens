@@ -7,7 +7,7 @@ import type { Filter, Spec } from '../../../query/spec.js';
 import { periodBounds, periodLabel, type SaltPeriod } from '../../periods.js';
 import type { GuildName, HeatmapCell, QueryAnswer, SeriesRow, TopRow } from '../../store.js';
 import { gaugeSamples } from './gauge-samples.js';
-import { rawFrom, rollupSource } from './rollup-source.js';
+import { gaugesFrom, rawFrom, rollupSource } from './rollup-source.js';
 import { countWhenRan, share } from './totals-sql.js';
 
 const DAY = 86_400_000;
@@ -436,6 +436,7 @@ export async function growth(db: Db, appId: string, spec: Spec<'growth'>, now: D
   const from = new Date(spec.range.from);
   const to = new Date(spec.range.to);
   const rollups = rollupSource(from, now);
+  const gaugesStart = await gaugesFrom(db, appId, from, now);
   const p = [appId, from, to];
   const [daily, sizes, activation, inactive, cohorts, lifetimes, approx, counts] = await Promise.all([
     db.query(
@@ -492,7 +493,7 @@ export async function growth(db: Db, appId: string, spec: Spec<'growth'>, now: D
       `SELECT to_char(date_trunc('day', ts), 'YYYY-MM-DD') AS day, max(value)::float8 AS value
          FROM gauges WHERE app_id = $1 AND name = 'app.approx_guilds' AND ts >= $2 AND ts < $3
         GROUP BY 1 ORDER BY 1`,
-      p,
+      [appId, gaugesStart, to],
     ),
     db.query<{ ours: number; approx: number | null; approx_at: Date | null }>(
       `SELECT (SELECT count(*)::int FROM guilds WHERE app_id = $1 AND left_at IS NULL) AS ours,
@@ -657,7 +658,7 @@ const ADDITIVE_GAUGES = new Set([
   'cache.channels',
 ]);
 
-export async function gauge(db: Db, appId: string, spec: Spec<'gauge'>) {
+export async function gauge(db: Db, appId: string, spec: Spec<'gauge'>, now: Date) {
   const from = new Date(spec.range.from);
   const to = new Date(spec.range.to);
   if (spec.interval === 'minute' && to.getTime() - from.getTime() > 2 * DAY) {
@@ -683,7 +684,7 @@ export async function gauge(db: Db, appId: string, spec: Spec<'gauge'>) {
      SELECT to_char(date_trunc($5, minute AT TIME ZONE $6), 'YYYY-MM-DD"T"HH24:MI:SS') AS t, shard,
             avg(value)::float8 AS value, max(max)::float8 AS max
        FROM per_minute GROUP BY 1, 2 ORDER BY 1, 2 LIMIT 20000`,
-    [appId, spec.name, from, to, spec.interval, spec.timezone],
+    [appId, spec.name, await gaugesFrom(db, appId, from, now), to, spec.interval, spec.timezone],
   );
   return { timezone: spec.timezone, points: res.rows };
 }

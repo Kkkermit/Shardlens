@@ -107,8 +107,9 @@ export interface ShardlensOptions {
    * How often process and gateway gauges are sampled and sent: memory, event-loop delay, cache sizes, and each shard's
    * ping and server count. Default 30,000 ms, or 60,000 ms with `mongodb`; from 10,000 to 3,600,000. A longer interval
    * stores less: at 30 seconds a process with one shard writes 7 rows or documents a window, about 20,000 a day, kept
-   * 30 days. Above a minute, shard pings still go every 30 seconds (about 2,900 a day per shard): the dashboard counts a
-   * shard as down once its last ping is 2 minutes old. To send no gauges, use `disable: ['process']`.
+   * 30 days, or as long as single events if that is fewer. Above a minute, shard pings still go once a minute (1,440 a
+   * day per shard): the dashboard counts a shard as down once its last ping is 2 minutes old. To send no gauges, use
+   * `disable: ['process']`.
    */
   gaugeIntervalMs?: number | undefined;
   /**
@@ -161,9 +162,9 @@ export interface ShardlensOptions {
    */
   spool?: { dir: string; maxBytes?: number | undefined } | undefined;
   /**
-   * Refresh each server's approximate member count with `GET /guilds/{id}?with_counts=true`, one server every two
-   * seconds (30 a minute, on your bot's REST budget), instead of only at startup and join. Presence counts are never
-   * read. Default `false`.
+   * Refresh each server's approximate member count with `GET /guilds/{id}?with_counts=true`, once an hour, instead of
+   * only at startup and join. Servers go one every two seconds (30 calls a minute, on your bot's REST budget), so past
+   * 1,800 servers in a process a round takes longer than the hour. Presence counts are never read. Default `false`.
    */
   refreshGuildCounts?: boolean | undefined;
   /** Override `fetch` (tests, proxies). */

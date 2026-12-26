@@ -424,6 +424,84 @@ describe('ingest edge cases', () => {
     else await h.mongo.c.commandRegistry.deleteOne({ _id: { appId: APP_ID, commandId: command.id } });
   });
 
+  it('writes a command again when it changes, and otherwise once a day', async () => {
+    const id = '1300000000000000002';
+    const list = async (name: string) => {
+      const command = { id, name, type: 1, subcommands: ['a', 'b'] };
+      await ingest(h.app, envelope([{ id: uuidv7(), ts: Date.now(), type: 'command_registry', commands: [command] }]));
+      return onPostgres
+        ? (await h.db.query('SELECT name, last_seen AS "lastSeen" FROM command_registry WHERE command_id = $1', [id]))
+            .rows[0]
+        : await h.mongo.c.commandRegistry.findOne({ _id: { appId: APP_ID, commandId: id } });
+    };
+    const lastSeen = async (hoursAgo: number) => {
+      const at = new Date(Date.now() - hoursAgo * 3_600_000);
+      if (onPostgres) await h.db.query('UPDATE command_registry SET last_seen = $2 WHERE command_id = $1', [id, at]);
+      else
+        await h.mongo.c.commandRegistry.updateOne(
+          { _id: { appId: APP_ID, commandId: id } },
+          { $set: { lastSeen: at } },
+        );
+      return at;
+    };
+    await list('listed');
+    const at = await lastSeen(23);
+    expect((await list('listed')).lastSeen).toEqual(at);
+    const renamed = await list('renamed');
+    expect(renamed.name).toBe('renamed');
+    expect(renamed.lastSeen.getTime()).toBeGreaterThan(at.getTime());
+    const old = await lastSeen(25);
+    expect((await list('renamed')).lastSeen.getTime()).toBeGreaterThan(old.getTime());
+    if (onPostgres) await h.db.query('DELETE FROM command_registry WHERE command_id = $1', [id]);
+    else await h.mongo.c.commandRegistry.deleteOne({ _id: { appId: APP_ID, commandId: id } });
+  });
+
+  it('records refused requests only when there were some, and counts every REST window once', async () => {
+    const at = Date.now();
+    const row = (route: string) => ({
+      method: 'GET',
+      route,
+      status: 200,
+      count: 1,
+      retries: 0,
+      latency: new Array(40).fill(0),
+    });
+    const window = (rows: object[], count403 = 0) => ({
+      id: uuidv7(),
+      ts: at,
+      type: 'rest_window',
+      windowMs: 60_000,
+      rows,
+      invalid: { count401: 0, count403, count429: 0, shared429: 0 },
+    });
+    const quiet = window([row('/a'), row('/b')]);
+    const refused = window([row('/a')], 2);
+    const onlyRefused = window([], 1);
+    expect((await ingest(h.app, envelope([quiet, refused, onlyRefused]))).json()).toMatchObject({
+      accepted: 3,
+      duplicates: 0,
+    });
+    // Sent again after an answer that got lost, along with a window sent for the first time.
+    expect((await ingest(h.app, envelope([quiet, window([row('/c')]), refused, onlyRefused]))).json()).toMatchObject({
+      accepted: 1,
+      duplicates: 3,
+    });
+    const twice = window([row('/d'), row('/e')]);
+    expect((await ingest(h.app, envelope([twice, twice]))).json()).toMatchObject({ accepted: 1, duplicates: 1 });
+    const ids = [refused.id, onlyRefused.id].sort();
+    const stored: string[] = onPostgres
+      ? (await h.db.query('SELECT id::text FROM rest_invalid WHERE app_id = $1', [APP_ID])).rows.map((r) => r.id)
+      : (await h.mongo.c.restInvalid.find({ appId: APP_ID }).toArray()).map((d) => d._id.toString());
+    expect(stored.sort()).toEqual(ids);
+    if (onPostgres) {
+      await h.db.query('DELETE FROM rest_invalid');
+      await h.db.query('DELETE FROM rest_calls');
+    } else {
+      await h.mongo.c.restInvalid.deleteMany({});
+      await h.mongo.c.restCalls.deleteMany({});
+    }
+  });
+
   it('keeps two entitlements bought in the same millisecond, and counts a retried event as a duplicate', async () => {
     const { hasher, period } = await sdkHasher(h.app);
     const ts = earlier();
@@ -1005,6 +1083,36 @@ describe('servers and snapshots', () => {
       expect(pending.rows[0].n).toBe(0);
     },
   );
+
+  it("leaves a server's profile alone when it comes again unchanged, and writes any change to it", async () => {
+    const id = snowflakeOnShard(1, 2, 21);
+    const send = async (overrides: Record<string, unknown>) => {
+      const info = guildInfo(id, { joinedAt: 1_700_000_000_000, icon: 'abc', ...overrides });
+      const res = await ingest(h.app, envelope([{ id: uuidv7(), ts: Date.now(), type: 'guild_update', info }]));
+      expect(res.json()).toMatchObject({ accepted: 1 });
+      return (await query(h.app, { kind: 'server', guild: id })).json().profile;
+    };
+    let last = await send({});
+    expect(last).toMatchObject({ icon: 'abc', memberCount: 42 });
+    expect(await send({})).toEqual(last);
+    for (const change of [{ memberCount: 43 }, { icon: null }, { channelCounts: { '0': 4 } }, { features: [] }]) {
+      const next = await send(change);
+      expect(next, JSON.stringify(change)).toMatchObject('channelCounts' in change ? {} : change);
+      expect(Date.parse(next.updatedAt), JSON.stringify(change)).toBeGreaterThan(Date.parse(last.updatedAt));
+      expect((await send(change)).updatedAt).toBe(next.updatedAt);
+      last = next;
+    }
+    // Back after leaving, with the profile it left with.
+    const event = async (type: string, rest: object) => {
+      await ingest(h.app, envelope([{ id: uuidv7(), ts: Date.now(), type, detectedAtStartup: false, ...rest }]));
+      return (await query(h.app, { kind: 'server', guild: id })).json().profile;
+    };
+    const left = await event('guild_leave', { guild: id });
+    const info = guildInfo(id, { joinedAt: 1_700_000_000_000, icon: 'abc', features: [] });
+    const back = await event('guild_join', { info });
+    expect(back.leftAt).toBeNull();
+    expect(Date.parse(back.updatedAt)).toBeGreaterThan(Date.parse(left.updatedAt));
+  });
 
   it('records joins with a full profile and keeps Discord text as data', async () => {
     const id = snowflakeOnShard(1, 2, 20);

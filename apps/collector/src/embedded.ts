@@ -40,7 +40,10 @@ export interface EmbeddedCollectorOptions {
    * to choose audit mode when `dashboard` is `false`; `'audit'` also needs `auditKey`. Left out, Settings decides.
    */
   mode?: 'privacy' | 'audit' | undefined;
-  /** Days single events are kept, 7 to 90, decided here instead of in the dashboard's Settings (default 35). */
+  /**
+   * Days single events are kept, 7 to 90, and gauges with them, up to 30, decided here instead of in the dashboard's
+   * Settings (default 35).
+   */
   rawRetentionDays?: number | undefined;
   /** Port for the dashboard and API. Default 8080. */
   port?: number | undefined;
