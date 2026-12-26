@@ -73,7 +73,7 @@
     "@shardlens/schema": "workspace:*",
     "fastify": "^5.12.8",
     "mongodb": "^7.9.0",
-    "mysql2": "^3.24.6",
+    "mysql2": "~3.25.0",
     "pg": "^8.23.1",
     "secure-json-parse": "^4.1.1",
     "zod": "catalog:"
