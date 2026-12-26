@@ -25,6 +25,21 @@ follow [Conventional Commits](https://www.conventionalcommits.org).
 3. The collector image is built, signed and pushed to the GitHub Container Registry with full, minor and major version
    tags.
 
+## A new package
+
+npm lets the workflow publish only packages that name it as their trusted publisher, and that can be set only once a
+package exists. So an npm maintainer publishes the first version by hand, then runs this before the next release:
+
+```sh
+npm trust github "@shardlens/<name>" --repo Kkkermit/Shardlens --file release.yml --env npm --allow-publish
+```
+
+This needs npm 11.15 or newer. With an older one, start the command with `npx npm@11.19.1` in place of `npm`.
+
+Without a trusted publisher the release fails with `404 Not Found` for that package, and the ones after it wait. Set the
+publisher, then re-run the failed job: it publishes only what is missing. If the collector went out in a run that
+failed, start the `image` workflow by hand with its version, as a failed run skips the image.
+
 ## What a version number promises
 
 Within a major version, nothing covered by semantic versioning breaks: the packages' exported APIs (recorded in each
