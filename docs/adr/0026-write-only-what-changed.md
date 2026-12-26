@@ -38,10 +38,10 @@ asked for about 76 operations and 47 writes a minute while nobody used it. Nearl
 ## Consequences
 
 - Between rounds the same idle bot now asks for 11 operations and 2 writes a minute (its shard's ping and the SDK's
-  health), and three renewals of the job lease, counted as operations. It makes about 85 Discord calls
-  an hour for its member counts instead of 1,800.
-- A member count can be an hour old, or two when its call failed or the server was unavailable at its turn. In a process with more than 1,800 servers a round takes longer than the hour, and
-  the next one follows at once, as before.
+  health). Three of the operations renew the job lease. It makes about 85 Discord calls an hour for its member counts
+  instead of 1,800.
+- A member count can be an hour old, or two when its call failed or the server was unavailable at its turn. In a process
+  with more than 1,800 servers a round takes longer than the hour, and the next one follows at once, as before.
 - The daily approximate server and user-install counts are gauges, so with fewer than 30 days of single events their
   history is shorter too.
 - With pings a minute apart, a shard can show as down after a restart until its first ping, which waits for the first
